@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.limits import free_rate_limit
 from app.db import get_pool
+from app.services.search import escape_like
 
 router = APIRouter(prefix="/api/cards", tags=["cards"], dependencies=[Depends(free_rate_limit)])
 
@@ -52,16 +53,18 @@ def list_cards(
 
     if q:
         where.append(
-            "(name ILIKE %(q)s OR EXISTS (SELECT 1 FROM unnest(face_names) f WHERE f ILIKE %(q)s))"
+            r"(name ILIKE %(q)s ESCAPE '\' OR EXISTS "
+            r"(SELECT 1 FROM unnest(face_names) f WHERE f ILIKE %(q)s ESCAPE '\'))"
         )
-        params["q"] = f"%{q}%"
+        params["q"] = f"%{escape_like(q)}%"
     if text:
-        where.append("oracle_text ILIKE %(text)s")
-        params["text"] = f"%{text}%"
+        where.append(r"oracle_text ILIKE %(text)s ESCAPE '\'")
+        params["text"] = f"%{escape_like(text)}%"
     if fmt:
         if fmt not in FORMATS:
             raise HTTPException(422, f"unknown format '{fmt}'")
-        where.append("legalities @> jsonb_build_object(%(fmt)s::text, 'legal')")
+        # restricted cards are playable (one copy), as everywhere else in the app
+        where.append("legalities ->> %(fmt)s IN ('legal', 'restricted')")
         params["fmt"] = fmt
     if identity is not None:
         colors = sorted(set(identity.upper()))
@@ -70,8 +73,8 @@ def list_cards(
         where.append("color_identity <@ %(identity)s::text[]")
         params["identity"] = colors
     if type_line:
-        where.append("type_line ILIKE %(type_line)s")
-        params["type_line"] = f"%{type_line}%"
+        where.append(r"type_line ILIKE %(type_line)s ESCAPE '\'")
+        params["type_line"] = f"%{escape_like(type_line)}%"
     if max_cmc is not None:
         where.append("cmc <= %(max_cmc)s")
         params["max_cmc"] = Decimal(str(max_cmc))
