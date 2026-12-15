@@ -89,7 +89,7 @@ def db_url() -> str:
 @pytest.fixture
 def conn(db_url: str):
     with psycopg.connect(db_url, autocommit=True) as c:
-        c.execute("TRUNCATE cards, printings, sync_runs RESTART IDENTITY")
+        c.execute("TRUNCATE cards, printings, inventory_items, sync_runs RESTART IDENTITY")
         yield c
 
 
