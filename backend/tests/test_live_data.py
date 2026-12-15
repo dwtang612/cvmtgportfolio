@@ -1,0 +1,152 @@
+"""Checks against the real ingested Scryfall data (read-only). Opt in: `pytest --live`.
+
+The unit tests prove the logic on hand-built cards; these prove the logic's assumptions hold
+on Scryfall's actual data (names, meld cards, basics, deck-limit wording, prices). Rerun them
+after every big ingest: a failure here means Scryfall's data changed shape, not our code.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import db
+from app.core.validator import name_key
+from app.ingest.scryfall_mapping import SKIPPED_LAYOUTS
+from app.main import app
+from app.services.deck_validation import check_decklist, lookup_cards
+
+pytestmark = pytest.mark.live
+
+LEGAL_BASICS = {
+    "Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes",
+    "Snow-Covered Plains", "Snow-Covered Island", "Snow-Covered Swamp",
+    "Snow-Covered Mountain", "Snow-Covered Forest", "Snow-Covered Wastes",
+}  # fmt: skip
+
+
+def cards_where(conn, where: str, params=()) -> list:
+    names = [r[0] for r in conn.execute(f"SELECT name FROM cards WHERE {where}", params)]
+    return lookup_cards(conn, names)
+
+
+# --- ingestion -------------------------------------------------------------------------
+
+
+def test_table_is_fully_loaded(live_conn):
+    count, priced = live_conn.execute("SELECT count(*), count(prices_usd) FROM cards").fetchone()
+    assert count > 30_000
+    assert priced > 0.8 * count
+
+
+def test_no_non_game_objects_were_ingested(live_conn):
+    bad = live_conn.execute(
+        "SELECT name FROM cards WHERE layout = ANY(%s) OR type_line LIKE 'Token%%' "
+        "OR type_line = 'Card' LIMIT 5",
+        (list(SKIPPED_LAYOUTS),),
+    ).fetchall()
+    assert bad == []
+
+
+def test_legality_values_are_the_known_four(live_conn):
+    values = {
+        r[0]
+        for r in live_conn.execute("SELECT DISTINCT value FROM cards, jsonb_each_text(legalities)")
+    }
+    assert values <= {"legal", "not_legal", "restricted", "banned"}
+
+
+def test_cheapest_printing_prices(live_conn):
+    price = live_conn.execute("SELECT prices_usd FROM cards WHERE name = 'Sol Ring'").fetchone()[0]
+    assert 0 < price < 5
+
+
+# --- validator assumptions -------------------------------------------------------------
+
+
+def test_names_resolve_by_full_and_face_name(live_conn):
+    found = {c.name for c in lookup_cards(live_conn, ["sol ring", "Delver of Secrets", "Ice"])}
+    assert {"Sol Ring", "Delver of Secrets // Insectile Aberration", "Fire // Ice"} <= found
+
+
+def test_duplicate_names_resolve_to_the_legal_card(live_conn):
+    report = check_decklist(live_conn, "1 Pick Your Poison\n1 Fast // Furious", "commander")
+    chosen = {e.card.name: e.card.legality("commander") for e in report.entries}
+    assert chosen == {"Pick Your Poison": "legal", "Fast // Furious": "legal"}
+    assert not any(i.code == "ambiguous_name" for i in report.issues)
+
+
+def test_meld_results_and_fronts_are_told_apart(live_conn):
+    meld = cards_where(live_conn, "layout = 'meld'")
+    results = {c.name for c in meld if c.is_meld_result}
+    fronts = {c.name for c in meld if not c.is_meld_result}
+    assert {"Brisela, Voice of Nightmares", "Urza, Planeswalker"} <= results
+    assert {"Hanweir Battlements", "Bruna, the Fading Light"} <= fronts
+    assert len(fronts) == 2 * len(results)  # every meld result comes from exactly two fronts
+
+
+def test_basic_land_detection(live_conn):
+    basics = cards_where(live_conn, "type_line LIKE 'Basic%%'")
+    legal_basics = {c.name for c in basics if c.is_basic_land and c.is_legal_in("commander")}
+    assert legal_basics == LEGAL_BASICS
+
+
+def test_every_deck_limit_sentence_is_understood(live_conn):
+    cards = cards_where(live_conn, "oracle_text ILIKE '%%a deck can have%%cards named%%'")
+    assert len(cards) >= 10
+    for card in cards:
+        assert card.copy_limit_override is not None, card.name
+    limits = {c.name: c.copy_limit_override for c in cards}
+    assert limits["Relentless Rats"] == 0  # 0 means any number
+    assert limits["Seven Dwarves"] == 7
+
+
+def test_lookup_keys_match_postgres_lower(live_conn):
+    """name_key() in Python must agree with lower() in SQL for every name, accents included."""
+    mismatched = [
+        name
+        for name, lowered in live_conn.execute("SELECT name, lower(name) FROM cards")
+        if name_key(name) != lowered
+    ]
+    assert mismatched == []
+
+
+# --- end to end ------------------------------------------------------------------------
+
+
+def test_a_real_commander_deck_validates(live_conn):
+    """Atraxa + the 60 most played cards in her colors + basics = a legal deck."""
+    rows = live_conn.execute(
+        """
+        SELECT name FROM cards
+        WHERE color_identity <@ ARRAY['W','U','B','G']
+          AND legalities->>'commander' = 'legal'
+          AND type_line NOT LIKE 'Basic%%'
+          AND name <> 'Atraxa, Praetors'' Voice'
+          AND NOT (layout = 'meld' AND oracle_text NOT ILIKE '%%meld%%')
+          AND edhrec_rank IS NOT NULL
+        ORDER BY edhrec_rank LIMIT 60
+        """
+    ).fetchall()
+    main = "\n".join(f"1 {r[0]}" for r in rows)
+    basics = "10 Plains\n10 Island\n10 Swamp\n9 Forest"
+    text = f"Commander\n1 Atraxa, Praetors' Voice\nDeck\n{main}\n{basics}"
+    report = check_decklist(live_conn, text, "commander")
+    assert report.issues == [] and report.parse_errors == []
+    assert report.valid
+
+
+def test_a_broken_deck_reports_each_problem(live_conn):
+    text = "Commander\n1 Atraxa, Praetors' Voice\nDeck\n1 Lightning Bolt\n2 Sol Ring\n1 Sol Rnig"
+    codes = {i.code for i in check_decklist(live_conn, text, "commander").issues}
+    assert codes == {"color_identity", "too_many_copies", "unknown_card", "deck_size"}
+
+
+def test_api_reports_the_live_card_count(live_conn, monkeypatch):
+    db.close_pool()
+    with TestClient(app) as client:
+        stats = client.get("/api/cards/stats").json()
+        sol = client.get("/api/cards", params={"q": "Sol Ring", "format": "commander"}).json()
+    db.close_pool()
+    assert stats["cards"] == live_conn.execute("SELECT count(*) FROM cards").fetchone()[0]
+    assert sol["cards"][0]["name"] == "Sol Ring"
