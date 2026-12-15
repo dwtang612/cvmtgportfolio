@@ -3,10 +3,20 @@ from decimal import Decimal
 from app.ingest.scryfall_mapping import (
     content_hash,
     map_card,
+    map_printing,
     printing_price,
     row_to_db_params,
 )
-from tests.scryfall_samples import DASH, DELVER, FIRE_ICE, REVERSIBLE, SOL_RING, TOKEN, sample
+from tests.scryfall_samples import (
+    DASH,
+    DELVER,
+    FIRE_ICE,
+    REVERSIBLE,
+    SOL_RING,
+    TOKEN,
+    printing,
+    sample,
+)
 
 
 def test_normal_card_maps_core_fields():
@@ -117,3 +127,34 @@ def test_printing_price_takes_cheapest_finish_and_skips_fakes():
 def test_reversible_printing_counts_for_price():
     rev = sample(REVERSIBLE, prices={"usd": "0.50"})
     assert printing_price(rev) == (SOL_RING["oracle_id"], Decimal("0.50"))
+
+
+def test_map_printing_keeps_identity_prices_and_images():
+    row = map_printing(printing(SOL_RING, "C21", "263", prices={"usd": "1.49", "usd_foil": "4.00"}))
+    assert row.oracle_id == SOL_RING["oracle_id"]
+    assert (row.set_code, row.set_name, row.collector_number) == ("c21", "C21 Set", "263")
+    assert (row.lang, row.released_at, row.rarity) == ("en", "2021-04-23", "uncommon")
+    assert row.finishes == ("nonfoil", "foil")
+    assert (row.usd, row.usd_foil, row.usd_etched) == (Decimal("1.49"), Decimal("4.00"), None)
+    assert set(row.image_uris) == {"small", "normal", "large", "art_crop"}  # no png, no crops
+
+
+def test_map_printing_skips_what_the_price_pass_skips():
+    for skipped in (
+        printing(SOL_RING, "sld", "1", digital=True),
+        printing(SOL_RING, "wc97", "1", border_color="gold"),
+        printing(SOL_RING, "ovs", "1", oversized=True),
+        printing(TOKEN, "tc21", "1"),
+    ):
+        assert map_printing(skipped) is None
+
+
+def test_map_printing_needs_every_identifier():
+    assert map_printing(sample(SOL_RING, set="c21", collector_number="263")) is None  # no id
+    assert map_printing(printing(SOL_RING, "c21", "")) is None
+    assert map_printing(sample(printing(SOL_RING, "c21", "1"), lang=None)).lang == "en"
+
+
+def test_reversible_printing_is_stored_under_its_face_oracle_id():
+    row = map_printing(printing(REVERSIBLE, "sld", "1500"))
+    assert row.oracle_id == SOL_RING["oracle_id"]

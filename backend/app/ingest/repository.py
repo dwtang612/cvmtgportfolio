@@ -1,4 +1,4 @@
-"""Database side of ingestion: card upserts, pruning, prices, sync_runs bookkeeping."""
+"""Database side of ingestion: card upserts, pruning, prices, printings, sync_runs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import psycopg
 
-from app.ingest.scryfall_mapping import CardRow, row_to_db_params
+from app.ingest.scryfall_mapping import CardRow, PrintingRow, row_to_db_params
 
 # prices_usd is only seeded on INSERT (representative printing); after that the cheapest-printing
 # pass (apply_cheapest_prices) owns it, so the two writers never fight over the column.
@@ -151,6 +151,83 @@ def apply_cheapest_prices(conn: psycopg.Connection, prices: dict[str, Decimal]) 
         return cur.rowcount
 
 
+# ---------------------------------------------------------------- printings
+
+PRINTING_COLUMNS = (
+    "scryfall_id", "oracle_id", "set_code", "set_name", "collector_number", "lang",
+    "released_at", "rarity", "finishes", "usd", "usd_foil", "usd_etched", "image_uris",
+)  # fmt: skip
+_COLS = ", ".join(PRINTING_COLUMNS)
+_UPDATABLE = [c for c in PRINTING_COLUMNS if c != "scryfall_id"]
+
+
+@dataclass
+class PrintingStats:
+    seen: int = 0  # printings in the file that passed the skip rules
+    inserted: int = 0
+    changed: int = 0  # prices, images, finishes and the like
+    unchanged: int = 0
+    removed: int = 0  # no longer in the file
+    unknown_card: int = 0  # printing of a card that is not in `cards` (skipped)
+
+
+def sync_printings(
+    conn: psycopg.Connection, rows: Sequence[PrintingRow], min_ratio: float = 0.9
+) -> PrintingStats:
+    """Make `printings` match a complete default_cards file, in one transaction.
+
+    Prunes first, so a printing Scryfall renumbered never collides with the unique
+    (set_code, collector_number) index; guarded like card pruning. Rows whose card is not
+    in `cards` are counted and skipped. Unchanged rows are never rewritten.
+    """
+    stats = PrintingStats(seen=len(rows))
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM printings")
+        existing = cur.fetchone()[0]
+    if existing and len(rows) < min_ratio * existing:
+        raise PruneRefused(
+            f"printings file has {len(rows)} printings but DB has {existing}; refusing to sync"
+        )
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute(
+            "CREATE TEMP TABLE incoming_printings"
+            " (LIKE printings INCLUDING DEFAULTS) ON COMMIT DROP"
+        )
+        with cur.copy(f"COPY incoming_printings ({_COLS}) FROM STDIN") as copy:
+            for row in rows:
+                copy.write_row(row.copy_row())
+        cur.execute(
+            "DELETE FROM incoming_printings i"
+            " WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.oracle_id = i.oracle_id)"
+        )
+        stats.unknown_card = cur.rowcount
+        cur.execute(
+            "DELETE FROM printings p"
+            " WHERE NOT EXISTS (SELECT 1 FROM incoming_printings i"
+            " WHERE i.scryfall_id = p.scryfall_id)"
+        )
+        stats.removed = cur.rowcount
+        changed = ", ".join(f"{c} = EXCLUDED.{c}" for c in _UPDATABLE)
+        old = ", ".join(f"printings.{c}" for c in _UPDATABLE)
+        new = ", ".join(f"EXCLUDED.{c}" for c in _UPDATABLE)
+        cur.execute(
+            f"""
+            INSERT INTO printings ({_COLS})
+            SELECT {_COLS} FROM incoming_printings
+            ON CONFLICT (scryfall_id) DO UPDATE SET {changed}, updated_at = now()
+            WHERE ({old}) IS DISTINCT FROM ({new})
+            RETURNING (xmax = 0) AS inserted
+            """  # only fixed column names are interpolated; values come from COPY
+        )
+        for (inserted,) in cur.fetchall():
+            if inserted:
+                stats.inserted += 1
+            else:
+                stats.changed += 1
+    stats.unchanged = stats.seen - stats.unknown_card - stats.inserted - stats.changed
+    return stats
+
+
 # ---------------------------------------------------------------- sync_runs
 
 
@@ -178,6 +255,8 @@ def finish_run(
     cards_inserted: int = 0,
     cards_updated: int = 0,
     cards_removed: int = 0,
+    printings_seen: int = 0,
+    printings_removed: int = 0,
     error: str | None = None,
 ) -> None:
     with conn.transaction(), conn.cursor() as cur:
@@ -185,7 +264,7 @@ def finish_run(
             """
             UPDATE sync_runs SET finished_at = now(), status = %s, cards_seen = %s,
                 cards_inserted = %s, cards_updated = %s,
-                cards_removed = %s, error = %s
+                cards_removed = %s, printings_seen = %s, printings_removed = %s, error = %s
             WHERE id = %s
             """,
             (
@@ -194,6 +273,8 @@ def finish_run(
                 cards_inserted,
                 cards_updated,
                 cards_removed,
+                printings_seen,
+                printings_removed,
                 error,
                 run_id,
             ),

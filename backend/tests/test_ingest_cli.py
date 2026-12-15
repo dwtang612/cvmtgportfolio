@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from tests.scryfall_samples import DELVER, FIRE_ICE, SOL_RING, TOKEN, sample
+from tests.scryfall_samples import DELVER, FIRE_ICE, SOL_RING, TOKEN, printing
 
 MANIFEST_URL = "https://api.scryfall.com/bulk-data"
 ORACLE_URL = "https://data.scryfall.io/oracle-cards/oracle.jsonl.gz"
@@ -34,8 +34,8 @@ class FakeScryfall:
         oracle_lines = "\n".join(json.dumps(c) for c in (SOL_RING, DELVER, FIRE_ICE, TOKEN))
         self.oracle_body = gzip.compress(oracle_lines.encode())
         printings = [
-            sample(SOL_RING, set="c21", prices={"usd": "1.49"}),
-            sample(SOL_RING, set="cmm", prices={"usd": "0.89"}),
+            printing(SOL_RING, "c21", "263", prices={"usd": "1.49"}),
+            printing(SOL_RING, "cmm", "400", prices={"usd": "0.89"}),
         ]
         self.default_body = json.dumps(printings).encode()
 
@@ -114,6 +114,9 @@ def test_full_run(cli, conn):
     price = conn.execute("SELECT prices_usd FROM cards WHERE name = 'Sol Ring'").fetchone()[0]
     assert str(price) == "0.89"  # the price pass ran and kept the cheapest printing
     assert cli.scryfall.requested == [MANIFEST_URL, ORACLE_URL, MANIFEST_URL, DEFAULT_URL]
+    codes = conn.execute("SELECT set_code, collector_number FROM printings ORDER BY 1").fetchall()
+    assert codes == [("c21", "263"), ("cmm", "400")]
+    assert conn.execute("SELECT printings_seen FROM sync_runs").fetchone()[0] == 2
 
 
 def test_sends_scryfall_identification_headers(cli):

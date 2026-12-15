@@ -138,6 +138,59 @@ def map_card(card: dict[str, Any]) -> CardRow | None:
 
 # Printings that exist but are not real, playable paper copies you could buy for a deck.
 _PRICE_SKIPPED_LAYOUTS = SKIPPED_LAYOUTS - {"reversible_card"}  # reversible Sol Ring is real
+PRICE_KEYS = ("usd", "usd_foil", "usd_etched")
+
+
+@dataclass(frozen=True, slots=True)
+class PrintingRow:
+    """One paper printing from default_cards, as stored in `printings`."""
+
+    scryfall_id: str
+    oracle_id: str
+    set_code: str
+    set_name: str
+    collector_number: str
+    lang: str
+    released_at: str | None  # ISO date
+    rarity: str | None
+    finishes: tuple[str, ...]
+    usd: Decimal | None
+    usd_foil: Decimal | None
+    usd_etched: Decimal | None
+    image_uris: dict[str, Any] | None
+
+    def copy_row(self) -> tuple[Any, ...]:
+        return (
+            self.scryfall_id,
+            self.oracle_id,
+            self.set_code,
+            self.set_name,
+            self.collector_number,
+            self.lang,
+            self.released_at,
+            self.rarity,
+            list(self.finishes),
+            self.usd,
+            self.usd_foil,
+            self.usd_etched,
+            json.dumps(self.image_uris) if self.image_uris is not None else None,
+        )
+
+
+def is_paper_game_printing(card: dict[str, Any]) -> bool:
+    """A real paper copy of a game card: not digital, oversized, gold-bordered or a token."""
+    return not (
+        card.get("digital")
+        or card.get("oversized")
+        or card.get("border_color") == "gold"  # World Championship decks: not tournament legal
+        or card.get("layout") in _PRICE_SKIPPED_LAYOUTS
+        or card.get("set_type") in SKIPPED_SET_TYPES
+    )
+
+
+def _printing_oracle_id(card: dict[str, Any]) -> str | None:
+    faces = card.get("card_faces") or [{}]
+    return card.get("oracle_id") or faces[0].get("oracle_id")
 
 
 def printing_price(card: dict[str, Any]) -> tuple[str, Decimal] | None:
@@ -147,25 +200,39 @@ def printing_price(card: dict[str, Any]) -> tuple[str, Decimal] | None:
     Commander precon instead of its $0.44 reprint). Budget filters need the cheapest copy,
     so the ingester folds every printing through this and keeps the minimum per oracle_id.
     """
-    if (
-        card.get("digital")
-        or card.get("oversized")
-        or card.get("border_color") == "gold"  # World Championship decks: not tournament legal
-        or card.get("layout") in _PRICE_SKIPPED_LAYOUTS
-        or card.get("set_type") in SKIPPED_SET_TYPES
-    ):
+    if not is_paper_game_printing(card):
         return None
-    faces = card.get("card_faces") or [{}]
-    oracle_id = card.get("oracle_id") or faces[0].get("oracle_id")
+    oracle_id = _printing_oracle_id(card)
     prices = card.get("prices") or {}
-    values = [
-        v
-        for v in (_to_decimal(prices.get(k)) for k in ("usd", "usd_foil", "usd_etched"))
-        if v is not None
-    ]
+    values = [v for v in (_to_decimal(prices.get(k)) for k in PRICE_KEYS) if v is not None]
     if not oracle_id or not values:
         return None
     return oracle_id, min(values)
+
+
+def map_printing(card: dict[str, Any]) -> PrintingRow | None:
+    """The `printings` row for a paper printing, or None (skipped, or missing an identifier)."""
+    oracle_id = _printing_oracle_id(card)
+    required = (card.get("id"), oracle_id, card.get("set"), card.get("collector_number"))
+    if not is_paper_game_printing(card) or not all(required):
+        return None
+    prices = card.get("prices") or {}
+    faces = card.get("card_faces") or []
+    return PrintingRow(
+        scryfall_id=card["id"],
+        oracle_id=oracle_id,
+        set_code=card["set"].lower(),
+        set_name=card.get("set_name") or card["set"].upper(),
+        collector_number=card["collector_number"],
+        lang=card.get("lang") or "en",
+        released_at=card.get("released_at"),
+        rarity=card.get("rarity"),
+        finishes=tuple(card.get("finishes") or ()),
+        usd=_to_decimal(prices.get("usd")),
+        usd_foil=_to_decimal(prices.get("usd_foil")),
+        usd_etched=_to_decimal(prices.get("usd_etched")),
+        image_uris=_pick_images(card, faces),
+    )
 
 
 def _strip_face(face: dict[str, Any]) -> dict[str, Any]:
