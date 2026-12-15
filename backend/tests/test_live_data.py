@@ -137,6 +137,25 @@ def test_a_real_commander_deck_validates(live_conn):
     assert report.valid
 
 
+def test_legendary_vehicles_and_spacecraft_as_commanders(live_conn):
+    """Rule 903.3 since Edge of Eternities: eligible only with a power/toughness box."""
+    ships = cards_where(
+        live_conn,
+        "split_part(type_line, ' // ', 1) ILIKE 'Legendary%%' "
+        "AND split_part(type_line, ' // ', 1) NOT ILIKE '%%Creature%%' "
+        "AND (split_part(type_line, ' // ', 1) ILIKE '%%Vehicle%%' "
+        "OR split_part(type_line, ' // ', 1) ILIKE '%%Spacecraft%%')",
+    )
+    assert len(ships) > 50  # 61 on 2026-12-15
+    for ship in ships:
+        text = f"Commander\n1 {ship.name}\nDeck\n99 Wastes"
+        codes = {i.code for i in check_decklist(live_conn, text, "commander").issues}
+        has_box = ship.power is not None and ship.toughness is not None
+        assert ("commander_not_eligible" in codes) is not has_box, ship.name
+    no_box = {s.name for s in ships if s.power is None}
+    assert {"The Eternity Elevator", "Deep Space 9"} <= no_box
+
+
 def test_a_broken_deck_reports_each_problem(live_conn):
     text = "Commander\n1 Atraxa, Praetors' Voice\nDeck\n1 Lightning Bolt\n2 Sol Ring\n1 Sol Rnig"
     codes = {i.code for i in check_decklist(live_conn, text, "commander").issues}
