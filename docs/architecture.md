@@ -447,7 +447,8 @@ uv run --project backend python scripts/ingest_scryfall.py --force --skip-prices
 
 uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
 #   -> http://localhost:8010 is a throwaway card browser (dev tool, replaced by frontend/ in Phase 5)
-#   -> http://localhost:8010/docs is the auto-generated API explorer
+#   -> http://localhost:8010/docs is the auto-generated API explorer; to try the AI routes,
+#      put your own Anthropic key in the X-Provider-Key header (it is never stored)
 
 cd backend && uv run pytest      # DB tests use <db>_test next to DATABASE_URL; skipped if DB is down
 cd backend && uv run pytest --live   # also checks the real ingested DB (read-only); after ingests

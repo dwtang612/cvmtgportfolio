@@ -4,8 +4,10 @@ An AI deckbuilding assistant for Magic: The Gathering that **never invents cards
 Claude suggests comes from a database built from Scryfall's bulk data, and every suggested change
 passes a deterministic rules validator before you see it.
 
-> Status: **Phases 1 and 2 complete** (data pipeline, search, decklist parsing, validation). AI
-> endpoints, accounts with inventory, and the web UI are next. See [Roadmap](#roadmap).
+> Status: **Phases 1 and 2 complete** (data pipeline, search, decklist parsing, validation).
+> **Phase 3** (AI audit and upgrade agent on your own key) is built and tested, pending one run
+> against the live Anthropic API. Accounts with inventory and the web UI are next. See
+> [Roadmap](#roadmap).
 
 ## Why
 
@@ -53,7 +55,14 @@ flowchart LR
   and hard filters.
 - **Decklist parser and validator**: Moxfield, Archidekt and MTGA exports; legality, singleton,
   color identity, commander pairing, meld results, and name collisions in Scryfall's real data.
-- **186 tests** (pytest), plus 20 opt-in checks against the real card database (`--live`).
+- **AI on your own key** (`POST /deck/analyze`, `POST /deck/suggest`): a Sonnet deck audit and an
+  Opus upgrade agent that searches the card database. Format, color identity, budget and
+  "not already in the deck" are enforced by the server, and every suggested card is
+  re-checked by the validator; bad suggestions are dropped and reported, never shown as
+  valid. Keys are sent per request, used once, and never stored or logged (tested).
+- **Free deck checking** (`POST /deck/validate`) and per-IP rate limits on every public route.
+- **252 tests** (pytest), plus 20 opt-in checks against the real card database (`--live`).
+  Claude is faked at the HTTP layer in tests, so the suite needs no key and costs nothing.
 
 ## Roadmap
 
@@ -61,7 +70,7 @@ flowchart LR
 |---|---|---|
 | 1 | Schema, Scryfall delta ingestion, cheapest-printing prices | Done |
 | 2 | `search_cards` (full-text search + SQL filters), decklist parser, deck validator | Done |
-| 3 | `POST /deck/analyze` and `POST /deck/suggest` (tool calling) on the user's own Anthropic key | Planned |
+| 3 | `POST /deck/analyze` and `POST /deck/suggest` (tool calling) on the user's own Anthropic key | Built; awaiting a real-key run |
 | 4 | Accounts and inventory tracking (free, no AI key): hosted sign-in, per-printing counts, CSV/Excel import | Planned |
 | 5 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel, collection dashboard | Planned |
 | 6 | GitHub Actions daily sync | Planned |
