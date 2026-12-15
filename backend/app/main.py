@@ -10,11 +10,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 
-from app.api import cards
+from app.api import cards, deck
 from app.db import close_pool, open_pool
+from app.services.llm.client import ClaudeFailure
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -28,6 +30,24 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="MTG AI Deckbuilder", lifespan=lifespan)
 app.include_router(cards.router)
+app.include_router(deck.router)
+
+
+@app.exception_handler(ClaudeFailure)
+def claude_failure(_: Request, exc: ClaudeFailure) -> JSONResponse:
+    """Plain, fixed messages naming the provider; never the key or Anthropic's error body."""
+    headers = {"Retry-After": exc.retry_after} if exc.retry_after else None
+    return JSONResponse({"detail": exc.message}, status_code=exc.status_code, headers=headers)
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's default 422 echoes the offending input back; ours never repeats it."""
+    errors = [
+        {"loc": list(e.get("loc", ())), "msg": e.get("msg", ""), "type": e.get("type", "")}
+        for e in exc.errors()
+    ]
+    return JSONResponse({"detail": errors}, status_code=422)
 
 
 @app.get("/", include_in_schema=False)

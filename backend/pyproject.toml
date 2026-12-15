@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "AI-assisted MTG deckbuilder grounded in Scryfall data"
 requires-python = ">=3.13"
 dependencies = [
+    "anthropic>=2.21.0",
     "fastapi>=0.115",
     "httpx>=0.28.0",
     "ijson>=3.3.0",

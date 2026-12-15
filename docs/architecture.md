@@ -26,11 +26,22 @@ that retired design; nothing in it reflects the current system.
     plus live search checks, under 0.5 s on the full table, 2026-12-15
 - [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own Anthropic key
   (bring-your-own-key), with the launch checklist below built in, not bolted on
+  - [x] 3a: key handling (`services/llm/client.py`), rate limits and HTTPS rule
+    (`api/limits.py`), free `POST /deck/validate`, `POST /deck/analyze` audit with cache;
+    `ANTHROPIC_API_KEY` removed from config. 232 tests + 20 live, 2026-12-15
+  - [x] 3b: `POST /deck/suggest` agent (`services/llm/agent.py`, deckbuilding tier) with
+    server-enforced search filters and validator re-checks (`services/suggestion_check.py`).
+    252 tests + 20 live, 2026-12-15
+  - [ ] Run both AI routes once against the real Anthropic API with Dennis's key (every
+    Claude call in the tests is faked at the HTTP layer), then `/phase_review`
 - [ ] Phase 4: accounts + inventory (hosted auth, `printings` and `inventory_items` tables,
   inventory API, CSV/Excel import); see "Accounts and inventory" below. Needs no AI key, so it
   is part of the free tier every user gets
 - [ ] Phase 5: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
 - [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync
+- [ ] Phase 7: hosted MCP server at `/mcp`, so players connect our card data and validator to
+  their own Claude app with one URL; see "Hosted MCP server" below. Public tools need only a
+  deployed backend; the collection tools need Phase 4
 
 ### Launch decisions (2026-12-15)
 
@@ -53,43 +64,70 @@ that retired design; nothing in it reflects the current system.
   never put a key of ours behind the AI features, so users without a key get everything else.
 - **Accounts + inventory are Phase 4**, after the AI endpoints and before the frontend, so v1
   launches with them. Design in "Accounts and inventory" below.
+- **Bring your own Claude app (decided 2026-12-15).** Besides BYOK in our site, players can
+  connect a hosted MCP server to the Claude they already use (claude.ai, the desktop app,
+  Claude Code). Their Claude does the thinking on their own plan; our server only answers
+  database and validator queries, so it costs us no AI and the player no API key. Nobody
+  downloads or runs our code. Phase 7.
 
 ### Launch checklist (blocks going public)
 
 **User key handling.** We hold other people's keys for a few seconds per request; treat them
 like passwords.
 
-- [ ] **Never stored**: no DB column, cache, session, analytics, or background job ever receives
-  a user key. It lives in a local variable for the duration of one request.
-- [ ] **Never logged**: scrub `X-Provider-Key` from access logs, error responses, exception
+- [x] **Never stored**: no DB column, cache, session, analytics, or background job ever receives
+  a user key. It lives in a local variable for the duration of one request. *Both AI routes:
+  the key goes header -> `read_provider_key` -> `make_client` and nowhere else; the client
+  is closed in `finally`; the audit cache holds results only; the agent's search closure
+  never sees the key. Any new AI route must keep this shape.*
+- [x] **Never logged**: scrub `X-Provider-Key` from access logs, error responses, exception
   traces, and error-reporting payloads. A test sends a request with a sentinel key, forces
   success and failure paths, and asserts the sentinel appears in no captured log output.
-- [ ] **No server-side LLM key fallback**: a request without a user key gets `401`, never a
-  silent fallback to a key of ours. Phase 3 removes `ANTHROPIC_API_KEY` from `config.py` and
+  *Proof: `test_sentinel_key_never_reaches_logs` (every logger at DEBUG, SDK included); 422s
+  never echo request input (`invalid_request` handler); SDK errors are re-raised `from None`.*
+- [x] **No server-side LLM key fallback**: a request without a user key gets `401`, never a
+  silent fallback to a key of ours. `ANTHROPIC_API_KEY` is gone from `config.py` and
   `.env.example`; local development uses BYOK like everyone else. The model settings stay
-  (they choose a model, not whose key pays).
+  (they choose a model, not whose key pays). *Proof: `test_no_server_key_fallback`, and
+  `test_request_goes_to_anthropic_with_the_users_key_only` (an `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_BASE_URL` in our environment is never used; the API host is pinned).*
 - [ ] **HTTPS only**: the deployed API rejects plain HTTP; no endpoint accepts a key otherwise.
-- [ ] **Clear failures**: a rejected or out-of-credit key returns a plain message naming the
+  *Code done: `REQUIRE_HTTPS=true` makes AI routes refuse plain HTTP before reading the key
+  (`test_https_required_when_configured`). Left: set it in production and run uvicorn with
+  `--proxy-headers` behind the host's TLS proxy.*
+- [x] **Clear failures**: a rejected or out-of-credit key returns a plain message naming the
   provider ("your Anthropic key was rejected"), never echoing the key or the provider's raw
-  error body.
+  error body. *Proof: `test_claude_failures_are_plain_and_safe` (401, 403, credit, 429 with
+  Retry-After, 404, 5xx, 529, refusal, unreadable or cut-off answer, network failure).*
 - [ ] **Stated on the page**: the UI says the key is sent to our server per request, used once,
   and never stored, and that statement is kept true.
 
 **Limits that protect the user's money and our server.**
 
-- [ ] **Request size limits**: reject decklists over 250 lines and goal text over 500 characters
+- [x] **Request size limits**: reject decklists over 250 lines and goal text over 500 characters
   before any LLM call; cap the agent's `search_cards` tool loop at a fixed number of iterations
   and `max_tokens` per request, so one request has a bounded cost on the user's key.
-- [ ] **Cheap paths first**: parse and validate the deck before calling any model, so malformed
+  *Proof: decklists 250 lines / 20,000 characters, goal 500 characters, budget >= 0, all
+  422 before any call (`test_rejected_before_any_call`, `test_size_limits_reject_without_echoing_input`);
+  `max_tokens` 16,000 per call; the agent makes at most 8 calls, the last with tools
+  forbidden (`test_tool_loop_is_capped_and_ends_with_a_forced_answer`). Worst case per
+  `/deck/suggest`: one Sonnet audit (skipped when cached) plus 8 Opus calls.*
+- [x] **Cheap paths first**: parse and validate the deck before calling any model, so malformed
   input never costs anything; cache audits by deck hash so repeat requests are free.
+  *Proof: both AI routes validate first (`test_invalid_deck_is_422_without_a_call`,
+  `test_rejected_before_any_call`); audits are cached and `/deck/suggest` reuses a cached
+  audit (`test_repeat_audit_is_served_from_cache`, `test_cached_audit_is_reused`).*
 
 **Limits that protect our server.**
 
-- [ ] **Per-client rate limit** on public endpoints (search, validation, AI routes), by client
+- [x] **Per-client rate limit** on public endpoints (search, validation, AI routes), by client
   IP, returning `429` with `Retry-After`. Search costs only DB time now, so the limit guards
   the server, not a bill. In-memory counters are fine while the backend is a single instance;
   use a shared store (e.g. Redis) before scaling out. Behind a proxy, read the client IP from
-  the host's trusted forwarding header, never a client-supplied one.
+  the host's trusted forwarding header, never a client-supplied one. *Proof: `api/limits.py`
+  (AI 10/min, free 120/min per IP, env-configurable; `TRUSTED_CLIENT_IP_HEADER` names the
+  proxy's header, X-Forwarded-For is never trusted by default); `test_limits.py` and the
+  rate-limit tests in `test_deck_api.py`. Any new public route must add a limit dependency.*
 
 **Account data (Phase 4).**
 
@@ -137,6 +175,57 @@ Request flow for `/deck/suggest`:
    final forced tool call / schema, not by asking nicely).
 5. Every `add` re-resolved against the DB and run through the validator (legality, color identity,
    singleton, budget). Invalid suggestions are dropped and reported, never silently "fixed".
+
+## Deck API (Phase 3, `api/deck.py`)
+
+| Route | Key | Rate bucket | Does |
+|---|---|---|---|
+| `POST /deck/validate` | none | free | parse, resolve, validate; returns cards, issues, parse errors, stats |
+| `POST /deck/analyze` | `X-Provider-Key` | ai | the above, then a Claude audit (simple tier), cached |
+| `POST /deck/suggest` | `X-Provider-Key` | ai | audit (cached or fresh), then the upgrade agent (deckbuilding tier), then validator re-checks |
+| `GET /api/cards` | none | free | dev card browser listing (replaced in Phase 5) |
+
+Body for both deck routes: `{"decklist": "...", "format": "commander"}` (max 250 lines,
+20,000 characters). An AI route runs cheapest first: HTTPS check, rate limit, size limits,
+key present and well-formed, deck valid (DB only), audit cache, then Claude. Anything that
+fails before Claude costs the user nothing.
+
+The audit (`services/llm/audit.py`): counted stats (lands, curve, average mana value,
+identity) come from our data; Claude gives judgment only (summary, game plan, strengths,
+weaknesses, cards per role, upgrade priorities) as structured JSON (`output_config.format`),
+validated with Pydantic. Card names in its answer that are not in the deck are dropped and
+returned in `dropped_card_names`. The cache key is a hash of the deck's
+(section, oracle_id, quantity) rows plus format, model and `PROMPT_VERSION` (bump it when
+the prompt or schema changes); in memory, LRU 512, 24 hours.
+
+The upgrade agent (`services/llm/agent.py`, `POST /deck/suggest`): body adds `goal` (max 500
+characters) and `max_price_per_card` (USD). Claude (deckbuilding tier, effort `high`) gets
+the deck, the audit and the goal, plus one tool, `search_cards`. Claude chooses only the
+keywords, a type, a mana value cap, the sort and up to 20 results; the route fixes the
+format, the commander's color identity, the budget, and "not already in the deck", so no
+result can break them. A manual loop, at most 8 calls: the 7th call's tool results are
+followed by a mid-conversation system message, and the 8th call sets `tool_choice: none`,
+so the loop always ends. History is append-only (assistant turns are passed back exactly as
+returned, thinking blocks included) and top-level `cache_control` caches the growing
+prefix, so later rounds reread the deck at cache prices. The final answer is structured
+JSON (`{"add", "cut", "reason"}`) parsed with Pydantic.
+
+Then `services/suggestion_check.py` re-checks it (no LLM): cuts must be main-deck cards with
+enough copies (never the commander or companion); adds must resolve to exactly one real
+card, not already in a singleton deck, within budget; then the changed deck is validated
+and any add the validator objects to (legality, color identity, copy limits, meld) is
+dropped, repeating until none is at fault. Every drop is returned in `dropped` with its
+reason. Problems no single add caused (deck size when adds and cuts do not balance) stay in
+`resulting_deck.issues`; the deck is reported invalid, never patched. Each add also says
+`found_by_search` (whether a search actually returned it).
+
+Errors: Claude failures become `ClaudeFailure` with a fixed message (401 key rejected, 402
+out of credit, 403 model not allowed, 429 Anthropic rate limit with `Retry-After`, 422
+refusal, 502 unusable answer, 503/504 Anthropic unreachable or down). Request validation
+422s list the field and reason but never repeat the input.
+
+Note: Anthropic SDK 2.x sends the key as `Authorization`, not `x-api-key`; the tests check
+for exactly one credential header, holding the user's key.
 
 ## Database (`db/schema.sql`)
 
@@ -318,6 +407,54 @@ CREATE TABLE inventory_items (
   number when the file has them; unresolved rows are reported, never guessed.
 - Decks saved in `localStorage` are offered for import on first sign-in.
 
+### Hosted MCP server (Phase 7)
+
+A remote MCP server (Streamable HTTP transport) mounted at `/mcp` on the same FastAPI app,
+built with the official `mcp` Python SDK in stateless mode. A player adds the URL as a custom
+connector in their Claude app; nothing is installed on their machine. A local (stdio) server
+is out of scope: it would make every player clone the repo and run Python.
+
+**It never calls Claude and never sees a key.** No `X-Provider-Key`, no `services/llm/` import;
+the player's Claude app is the model. The tools are thin wrappers over services that already
+exist, so the web API and MCP share one implementation and one test suite of rules.
+
+Tools (read-only; JSON results; same input limits as the deck routes):
+
+| Tool | Wraps | Auth |
+|---|---|---|
+| `search_cards` | `services/search.py`; format, identity, budget and exclusions are arguments here, since there is no server-side deck | none |
+| `get_cards` | `lookup_cards` + `resolve_entries`: exact names to oracle text, legality, price | none |
+| `check_deck` | `check_decklist`: parse, resolve, validate, stats | none |
+| `check_changes` | `check_suggestions` (no LLM): a deck plus proposed adds and cuts; returns what passes, what is dropped and why, and the resulting deck's issues | none |
+| `get_my_decks`, `get_my_collection` | Phase 4 tables, filtered by the user ID from the verified token | OAuth |
+
+**The guarantee changes.** In our own app the server checks every suggestion before the player
+sees it. Here the player's Claude writes the final answer and we cannot force a check on it, so
+"never invents cards" becomes a strong habit, not a guarantee. Mitigations: the server's
+instructions and every tool description say to propose changes only through `check_changes`
+and to name only cards our tools returned; `check_changes` results are written to be quoted
+as-is. The site keeps the hard guarantee; the docs for the connector say so plainly.
+
+**Rate limits are not per IP here.** Custom connector traffic from claude.ai arrives from
+Anthropic's servers, not the player's machine, so a per-IP limit would throttle every player
+together. Public tools get a generous global ceiling plus a per-MCP-session limit; the
+personal tools limit per authenticated user. Revisit once real traffic shapes are known.
+
+**Auth for personal tools** follows the MCP authorization spec (OAuth 2.1): the server
+publishes protected-resource metadata pointing at our auth provider (Phase 4), and the
+player's Claude app runs the sign-in. The user-ID-from-token-only rule applies unchanged.
+Until Phase 4 ships, only the public tools exist.
+
+Open questions for build time:
+- Which Claude plans allow custom connectors, and any review step for listing in a
+  connector directory; check Anthropic's current docs, not memory.
+- Whether the auth provider chosen in Phase 4 can act as the OAuth authorization server
+  for MCP directly, or needs a thin adapter.
+
+Launch checklist additions: the endpoint is HTTPS only (same rule as the AI routes); tool
+errors never echo input; a test drives every tool through an in-process MCP client; a
+`--live` test runs `search_cards` and `check_changes` against the real data.
+
 ## Repository layout (target)
 
 ```
@@ -334,7 +471,8 @@ CREATE TABLE inventory_items (
 │   │   ├── db.py            # psycopg3 pool
 │   │   ├── core/validator.py
 │   │   ├── services/        # search_cards, deck_validation, llm/ (Claude on the user's key)
-│   │   └── api/             # deck routes
+│   │   ├── api/             # deck routes
+│   │   └── mcp/             # Phase 7: hosted MCP server, mounted at /mcp
 │   └── tests/               # pytest; fixtures are tiny curated JSON, never bulk dumps
 ├── scripts/ingest_scryfall.py
 ├── frontend/                # Next.js (TS + Tailwind)
@@ -368,7 +506,8 @@ uv run --project backend python scripts/ingest_scryfall.py --force --skip-prices
 
 uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
 #   -> http://localhost:8010 is a throwaway card browser (dev tool, replaced by frontend/ in Phase 5)
-#   -> http://localhost:8010/docs is the auto-generated API explorer
+#   -> http://localhost:8010/docs is the auto-generated API explorer; to try the AI routes,
+#      put your own Anthropic key in the X-Provider-Key header (it is never stored)
 
 cd backend && uv run pytest      # DB tests use <db>_test next to DATABASE_URL; skipped if DB is down
 cd backend && uv run pytest --live   # also checks the real ingested DB (read-only); after ingests
@@ -381,6 +520,11 @@ Test suites (`backend/tests/`):
 |---|---|---|
 | `test_scryfall_mapping.py` | field mapping, hashing, skip rules | nothing |
 | `test_config.py` | Claude model tiers: defaults and per-tier env overrides | nothing |
+| `test_audit.py` | audit stats, deck hash, card-name cleaning, cache LRU and expiry | nothing |
+| `test_limits.py` | rate-limit windows, buckets, memory sweep | nothing |
+| `test_suggestion_check.py` | every rule for suggested adds and cuts, budget, validator re-check loop | nothing |
+| `test_suggest_api.py` | `/deck/suggest` end to end: real searches with server filters, loop cap and forced final round, bad tool calls, audit reuse, failures, sentinel key | test DB |
+| `test_deck_api.py` | `/deck/validate`, `/deck/analyze` with Anthropic faked at HTTP: key rules, no fallback, sentinel never logged, every failure mapping, limits, HTTPS | test DB |
 | `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
 | `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
 | `test_ingest_db.py` | upsert, errata detection, pruning, price pass | test DB |
