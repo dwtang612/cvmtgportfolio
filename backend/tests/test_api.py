@@ -46,6 +46,7 @@ def test_dev_card_browser_page(client):
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/html")
     assert "Card Browser" in resp.text
+    assert resp.headers["cache-control"] == "no-cache"  # edits show up without a hard reload
 
 
 def test_list_defaults_to_popularity_with_unranked_last(client):

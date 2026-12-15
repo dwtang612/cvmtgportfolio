@@ -119,6 +119,7 @@ const detail = document.getElementById("detail");
 const colorButtons = [...document.querySelectorAll("#colors button")];
 const PAGE = 60;
 let offset = 0, cards = [], identityActive = false, timer;
+let inFlight = null;  // AbortController of the search still running, if any
 
 // Image windowing: only cards within ~2 screens of the viewport hold a decoded image.
 // Without this, every thumbnail ever loaded stays in memory as you page through results.
@@ -145,11 +146,26 @@ function params() {
 }
 
 async function load(reset) {
-  if (reset) { offset = 0; cards = []; imageWindow.disconnect(); grid.innerHTML = ""; }
+  // Typing "1000" slowly fires a search per keystroke (1, 10, 100, 1000). Only the newest
+  // may touch the page: a newer search cancels the older one, and the grid is cleared when
+  // the answer arrives, not when the request leaves, so answers can never pile up.
+  if (!reset && inFlight) return;  // "Load more" waits for the search under way
+  inFlight?.abort();
+  const mine = inFlight = new AbortController();
+  if (reset) offset = 0;
   summary.textContent = "Searching...";
-  const res = await fetch("/api/cards?" + params());
-  if (!res.ok) { summary.textContent = "Error: " + (await res.text()); return; }
-  const data = await res.json();
+  let data;
+  try {
+    const res = await fetch("/api/cards?" + params(), { signal: mine.signal });
+    if (!res.ok) { summary.textContent = "Error: " + (await res.text()); return; }
+    data = await res.json();
+  } catch (e) {
+    if (e.name !== "AbortError") summary.textContent = "Error: " + e.message;
+    return;
+  } finally {
+    if (inFlight === mine) inFlight = null;
+  }
+  if (reset) { cards = []; imageWindow.disconnect(); grid.innerHTML = ""; }
   cards.push(...data.cards);
   grid.insertAdjacentHTML("beforeend", data.cards.map((c, i) => `
     <button class="card" data-i="${offset + i}" title="${esc(c.name)}">
