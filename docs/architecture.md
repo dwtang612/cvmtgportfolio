@@ -18,11 +18,12 @@ that retired design; nothing in it reflects the current system.
 - [x] Step 1: repo setup, `.gitignore`, `docker-compose.yml`, `db/schema.sql`
 - [x] Phase 1: `scripts/ingest_scryfall.py` (delta ingestion, prices, pruning); live run verified
   2026-12-14 (35,056 cards, ~6s, 71 MB table). Embedding step removed 2026-12-15 (see below)
-- [ ] Phase 2: `search_cards` service + `core/validator.py`
+- [x] Phase 2: `search_cards` service + `core/validator.py`; reviewed 2026-12-15: 186 tests
+  passing plus 20 live-data tests (`--live`) on all 35,056 cards, ruff clean
   - [x] `core/decklist_parser.py` + `core/validator.py` + `services/deck_validation.py`;
-    166 tests passing plus 13 live-data tests (`--live`), 98% coverage, 2026-12-15
-  - [x] `services/search.py` `search_cards` (Postgres full-text search); 40 tests plus live
-    search checks on all 35,056 cards; 186 tests + 20 live, 2026-12-15
+    166 tests plus 13 live-data tests, 98% coverage at the time, 2026-12-15
+  - [x] `services/search.py` `search_cards` (Postgres full-text search, no key); 40 tests
+    plus live search checks, under 0.5 s on the full table, 2026-12-15
 - [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own Anthropic key
   (bring-your-own-key), with the launch checklist below built in, not bolted on
 - [ ] Phase 4: accounts + inventory (hosted auth, `printings` and `inventory_items` tables,
