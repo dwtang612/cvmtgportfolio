@@ -18,6 +18,9 @@ that retired design; nothing in it reflects the current system.
 - [x] Step 1: repo setup, `.gitignore`, `CLAUDE.md`, `docker-compose.yml`, `db/schema.sql`
 - [x] Phase 1: `scripts/ingest_scryfall.py` (delta ingestion + embeddings), 28 tests passing; live run verified 2026-12-14 (35,056 cards, ~6s without embeddings, 71 MB table)
 - [ ] Phase 2: `search_cards` service + `core/validator.py`
+  - [x] `core/decklist_parser.py` + `core/validator.py` + `services/deck_validation.py`;
+    108 tests passing, smoke-tested against the live DB 2026-12-15
+  - [ ] `search_cards` service
 - [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own key
   (bring-your-own-key, either provider), with the launch checklist below built in, not bolted on
 - [ ] Phase 4: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
@@ -192,8 +195,10 @@ Data quirks seen in the live file (relevant to Phase 2):
   legal in the requested format, then lowest `edhrec_rank`; report ambiguity instead of guessing.
 - 1,616 cards are legal in no format (Un-cards, old "Summon" promos, Stickers). Format filters
   exclude them; they sort last in the embedding backlog (`edhrec_rank` NULL).
-- Meld results (e.g. Brisela) exist as their own rows with empty `mana_cost`; they are not
-  deckable on their own and the validator should reject them.
+- Meld results (e.g. Brisela) exist as their own rows; they are not deckable on their own and
+  the validator rejects them. Empty `mana_cost` does NOT identify them: front-face meld lands
+  (Hanweir Battlements, Argoth) have none either. A meld result is `layout = 'meld'` with no
+  "meld" in its oracle text (fronts explain the meld; results do not).
 
 ### Search rules (Phase 2)
 
@@ -212,12 +217,27 @@ With selective filters, HNSW can return fewer than `k` rows; set
 
 ### Validator rules (Phase 2, `core/validator.py`, pure functions, no LLM)
 
+Pipeline (`services/deck_validation.check_decklist`): `core/decklist_parser` (text -> entries)
+-> `lookup_cards` (the one DB query: every card whose `lower(name)` or any lowered face name
+matches) -> `resolve_entries` (one card per name) -> `validate_deck` (format rules). No user
+key needed, so it runs before any LLM call. Rule details live in the `validator.py` docstring.
+
 - Card existence: exact case-insensitive match on `name` or any `face_names` entry.
+- Several matches: the single format-legal one wins; several legal ones are `ambiguous_name`
+  (never guessed); none legal picks the lowest `edhrec_rank`, which then fails legality.
 - Format legality: `legalities[format] in {"legal", "restricted"}`; restricted means max 1 copy.
-- Commander: exactly 100 cards incl. commander(s); singleton except basic lands and cards whose
-  oracle text says "A deck can have any number of cards named"; every card's `color_identity`
-  is a subset of the commander's (union for partners).
-- Constructed (60-card formats): min 60 main, max 4 copies except basics, sideboard <= 15.
+- Commander-style (`commander`, `duel`, `brawl` 100; `standardbrawl` 60): exact size incl.
+  commander(s); singleton except basic lands, "any number of cards named", and "up to N cards
+  named" (Nazgul, Seven Dwarves); one commander or a valid pair (Partner, Friends forever,
+  Background, Doctor's companion); every main and companion card's `color_identity` is a
+  subset of the commanders' union. Sideboard entries are a warning, not counted.
+- Constructed (60-card formats): min 60 main, max 4 copies across main + sideboard except
+  basics, sideboard (companion included) <= 15.
+- Issues carry a stable `code` for the frontend; `sideboard_ignored` is a warning, every
+  other code makes the deck invalid.
+- Known gaps: "Partner with <name>" is treated as plain Partner; Pauper Commander,
+  Oathbreaker, Gladiator unsupported; names match exactly (no accent folding: "Nazgul" does
+  not find Nazgûl).
 
 ## Repository layout (target)
 
