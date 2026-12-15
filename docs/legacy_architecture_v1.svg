@@ -1,0 +1,315 @@
+<svg width="1400" height="940" viewBox="0 0 1400 940" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+  <defs>
+    <!-- Tile gradient -->
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2c365f"/>
+      <stop offset="100%" stop-color="#222a4f"/>
+    </linearGradient>
+    <linearGradient id="webTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1f3a4a"/>
+      <stop offset="100%" stop-color="#1a2f3d"/>
+    </linearGradient>
+    <linearGradient id="cvTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3b2a4f"/>
+      <stop offset="100%" stop-color="#2f223f"/>
+    </linearGradient>
+    <linearGradient id="dbTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e3a2a"/>
+      <stop offset="100%" stop-color="#172d20"/>
+    </linearGradient>
+    <linearGradient id="extTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3f3220"/>
+      <stop offset="100%" stop-color="#33291a"/>
+    </linearGradient>
+
+    <!-- Arrowhead -->
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#7a8aa8"/>
+    </marker>
+    <marker id="arrowAccent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#4ea3b8"/>
+    </marker>
+    <marker id="arrowGold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#c9a86a"/>
+    </marker>
+
+    <!-- Logo: eclipse mark -->
+    <symbol id="logo" viewBox="0 0 64 64">
+      <circle cx="28" cy="32" r="28" fill="none" stroke="#c9a86a" stroke-width="0.6" stroke-opacity="0.5" stroke-dasharray="0.6 2.4"/>
+      <circle cx="28" cy="32" r="24" fill="#c9a86a"/>
+      <circle cx="40" cy="32" r="22" fill="#0e1430"/>
+      <circle cx="28" cy="32" r="24" fill="none" stroke="#3a2c1a" stroke-width="1.5"/>
+      <circle cx="40" cy="32" r="22" fill="none" stroke="#4ea3b8" stroke-width="1.2" stroke-opacity="0.7"/>
+    </symbol>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1400" height="940" fill="#161d35"/>
+  <!-- Subtle radial glow -->
+  <ellipse cx="700" cy="50" rx="800" ry="200" fill="#4ea3b8" fill-opacity="0.07"/>
+
+  <!-- Title -->
+  <use href="#logo" x="40" y="32" width="44" height="44"/>
+  <text x="100" y="58" fill="#e8e0c8" font-size="22" font-weight="600" letter-spacing="2">MTG PORTFOLIO</text>
+  <text x="100" y="80" fill="#7e8aa9" font-size="13" font-style="italic">System Architecture, v1 (retired Dec 2026; see docs/architecture.md)</text>
+
+  <!-- =================================================================== -->
+  <!-- BROWSER -->
+  <g transform="translate(40, 130)">
+    <rect width="1320" height="92" rx="14" fill="url(#tile)" stroke="#4ea3b8" stroke-width="1" stroke-opacity="0.35"/>
+    <text x="20" y="28" fill="#7e8aa9" font-size="10" font-weight="700" letter-spacing="2.5">CLIENT</text>
+    <text x="20" y="58" fill="#e8e0c8" font-size="20" font-weight="600">Browser</text>
+    <text x="20" y="78" fill="#a4b0cc" font-size="12">Next.js Client Components · filters, forms, search, inventory controls, /scan upload</text>
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- WEB APP (left, large) -->
+  <g transform="translate(40, 250)">
+    <rect width="700" height="420" rx="14" fill="url(#webTile)" stroke="#4ea3b8" stroke-width="1" stroke-opacity="0.4"/>
+    <text x="20" y="28" fill="#7e8aa9" font-size="10" font-weight="700" letter-spacing="2.5">apps/web</text>
+    <text x="20" y="55" fill="#e8e0c8" font-size="18" font-weight="600">Next.js 16 on Vercel Fluid Compute</text>
+    <text x="20" y="73" fill="#a4b0cc" font-size="11">App Router · TypeScript · Tailwind v4 · shadcn/ui · React 19</text>
+
+    <!-- Server Components -->
+    <g transform="translate(20, 100)">
+      <rect width="200" height="92" rx="10" fill="#0f1832" stroke="#3d4a6a" stroke-width="1"/>
+      <text x="14" y="22" fill="#4ea3b8" font-size="10" font-weight="700" letter-spacing="1.5">SERVER COMPONENTS</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">Page reads</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">/titles · /cards · /inventory</text>
+      <text x="14" y="80" fill="#a4b0cc" font-size="11">Direct Drizzle queries</text>
+    </g>
+
+    <!-- Server Actions -->
+    <g transform="translate(240, 100)">
+      <rect width="200" height="92" rx="10" fill="#0f1832" stroke="#3d4a6a" stroke-width="1"/>
+      <text x="14" y="22" fill="#4ea3b8" font-size="10" font-weight="700" letter-spacing="1.5">SERVER ACTIONS</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">Writes</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">addCopy · removeCopy</text>
+      <text x="14" y="80" fill="#a4b0cc" font-size="11">signIn · signUp · signOut</text>
+    </g>
+
+    <!-- Route Handlers -->
+    <g transform="translate(460, 100)">
+      <rect width="220" height="92" rx="10" fill="#0f1832" stroke="#3d4a6a" stroke-width="1"/>
+      <text x="14" y="22" fill="#4ea3b8" font-size="10" font-weight="700" letter-spacing="1.5">ROUTE HANDLERS</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">/api/auth/[...nextauth]</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">Auth.js v5 handler</text>
+      <text x="14" y="80" fill="#a4b0cc" font-size="11">+ planned /api/decks/suggest</text>
+    </g>
+
+    <!-- Auth -->
+    <g transform="translate(20, 210)">
+      <rect width="200" height="86" rx="10" fill="#0f1832" stroke="#3d4a6a" stroke-width="1"/>
+      <text x="14" y="22" fill="#c9a86a" font-size="10" font-weight="700" letter-spacing="1.5">AUTH</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">Auth.js v5</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">Credentials + JWT</text>
+      <text x="14" y="78" fill="#a4b0cc" font-size="11">bcryptjs · Drizzle adapter</text>
+    </g>
+
+    <!-- Cache -->
+    <g transform="translate(240, 210)">
+      <rect width="200" height="86" rx="10" fill="#0f1832" stroke="#3d4a6a" stroke-width="1"/>
+      <text x="14" y="22" fill="#c9a86a" font-size="10" font-weight="700" letter-spacing="1.5">CACHE LAYER</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">unstable_cache</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">sets list (30m TTL)</text>
+      <text x="14" y="78" fill="#a4b0cc" font-size="11">+ loading.tsx skeletons</text>
+    </g>
+
+    <!-- AI (Part 3) -->
+    <g transform="translate(460, 210)">
+      <rect width="220" height="86" rx="10" fill="#0f1832" stroke="#3d4a6a" stroke-width="1" stroke-dasharray="6 3"/>
+      <text x="14" y="22" fill="#c9a86a" font-size="10" font-weight="700" letter-spacing="1.5">AI (PLANNED · PART 3)</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">AI SDK v6 + Gateway</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">Tools: search_cards,</text>
+      <text x="14" y="78" fill="#a4b0cc" font-size="11">get_inventory, validate_deck</text>
+    </g>
+
+    <!-- Data layer label -->
+    <g transform="translate(20, 320)">
+      <rect width="660" height="80" rx="10" fill="#0a132a" stroke="#3d4a6a" stroke-width="1"/>
+      <text x="14" y="22" fill="#4ea3b8" font-size="10" font-weight="700" letter-spacing="1.5">DATA ACCESS</text>
+      <text x="14" y="46" fill="#e8e0c8" font-size="13" font-weight="600">Drizzle ORM · postgres-js</text>
+      <text x="14" y="66" fill="#a4b0cc" font-size="11">Type-safe queries · drizzle-kit migrations · 3 migrations to date</text>
+    </g>
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- CV SERVICE (right) -->
+  <g transform="translate(770, 250)">
+    <rect width="280" height="420" rx="14" fill="url(#cvTile)" stroke="#b86fc4" stroke-width="1" stroke-opacity="0.4"/>
+    <text x="20" y="28" fill="#7e8aa9" font-size="10" font-weight="700" letter-spacing="2.5">apps/cv</text>
+    <text x="20" y="55" fill="#e8e0c8" font-size="18" font-weight="600">FastAPI</text>
+    <text x="20" y="73" fill="#a4b0cc" font-size="11">Python 3.13 · uv · scaffolded</text>
+
+    <g transform="translate(20, 100)">
+      <rect width="240" height="74" rx="10" fill="#1a1132" stroke="#5c4470" stroke-width="1"/>
+      <text x="14" y="22" fill="#b86fc4" font-size="10" font-weight="700" letter-spacing="1.5">ENDPOINTS</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">POST /recognize</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">GET /healthz</text>
+    </g>
+
+    <g transform="translate(20, 190)">
+      <rect width="240" height="92" rx="10" fill="#1a1132" stroke="#5c4470" stroke-width="1"/>
+      <text x="14" y="22" fill="#b86fc4" font-size="10" font-weight="700" letter-spacing="1.5">PIPELINE</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">OpenCV preprocess</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">imagehash perceptual hash</text>
+      <text x="14" y="80" fill="#a4b0cc" font-size="11">optional collector-number OCR</text>
+    </g>
+
+    <g transform="translate(20, 298)">
+      <rect width="240" height="86" rx="10" fill="#1a1132" stroke="#5c4470" stroke-width="1" stroke-dasharray="6 3"/>
+      <text x="14" y="22" fill="#c9a86a" font-size="10" font-weight="700" letter-spacing="1.5">INDEX (IN-MEMORY)</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">~500 KB pHash table</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">Loaded on startup from</text>
+      <text x="14" y="78" fill="#a4b0cc" font-size="11">printings.image_phash</text>
+    </g>
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- EXTERNAL (far right) -->
+  <g transform="translate(1080, 250)">
+    <rect width="280" height="420" rx="14" fill="url(#extTile)" stroke="#c9a86a" stroke-width="1" stroke-opacity="0.4"/>
+    <text x="20" y="28" fill="#7e8aa9" font-size="10" font-weight="700" letter-spacing="2.5">EXTERNAL</text>
+
+    <g transform="translate(20, 60)">
+      <rect width="240" height="86" rx="10" fill="#241a08" stroke="#7a6440" stroke-width="1"/>
+      <text x="14" y="22" fill="#c9a86a" font-size="10" font-weight="700" letter-spacing="1.5">SCRYFALL API</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">Card + set data</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">bulk-data · /sets</text>
+      <text x="14" y="78" fill="#a4b0cc" font-size="11">/cards/search (delta)</text>
+    </g>
+
+    <g transform="translate(20, 162)">
+      <rect width="240" height="76" rx="10" fill="#241a08" stroke="#7a6440" stroke-width="1"/>
+      <text x="14" y="22" fill="#c9a86a" font-size="10" font-weight="700" letter-spacing="1.5">SCRYFALL CDN</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">Card images, set icons</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">Used by &lt;img&gt; + pHash builder</text>
+    </g>
+
+    <g transform="translate(20, 254)">
+      <rect width="240" height="80" rx="10" fill="#241a08" stroke="#7a6440" stroke-width="1" stroke-dasharray="6 3"/>
+      <text x="14" y="22" fill="#c9a86a" font-size="10" font-weight="700" letter-spacing="1.5">VERCEL AI GATEWAY</text>
+      <text x="14" y="44" fill="#e8e0c8" font-size="13" font-weight="600">Model routing</text>
+      <text x="14" y="62" fill="#a4b0cc" font-size="11">Claude / GPT (Part 3)</text>
+    </g>
+
+    <g transform="translate(20, 348)">
+      <rect width="240" height="50" rx="10" fill="#241a08" stroke="#7a6440" stroke-width="1"/>
+      <text x="14" y="22" fill="#c9a86a" font-size="10" font-weight="700" letter-spacing="1.5">GOOGLE FONTS</text>
+      <text x="14" y="40" fill="#a4b0cc" font-size="11">EB Garamond · Marcellus · Nunito</text>
+    </g>
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- DATABASE -->
+  <g transform="translate(40, 700)">
+    <rect width="700" height="200" rx="14" fill="url(#dbTile)" stroke="#5e8a3d" stroke-width="1" stroke-opacity="0.5"/>
+    <text x="20" y="28" fill="#7e8aa9" font-size="10" font-weight="700" letter-spacing="2.5">DATABASE</text>
+    <text x="20" y="55" fill="#e8e0c8" font-size="18" font-weight="600">Neon Postgres</text>
+    <text x="20" y="73" fill="#a4b0cc" font-size="11">Vercel Marketplace · free tier · us-east-1</text>
+
+    <g transform="translate(20, 96)">
+      <rect width="200" height="86" rx="10" fill="#0c1d12" stroke="#3b6128" stroke-width="1"/>
+      <text x="12" y="22" fill="#9cb87a" font-size="10" font-weight="700" letter-spacing="1.5">AUTH TABLES</text>
+      <text x="12" y="42" fill="#e8e0c8" font-size="11">users · accounts</text>
+      <text x="12" y="60" fill="#e8e0c8" font-size="11">verification_tokens</text>
+    </g>
+
+    <g transform="translate(240, 96)">
+      <rect width="200" height="86" rx="10" fill="#0c1d12" stroke="#3b6128" stroke-width="1"/>
+      <text x="12" y="22" fill="#9cb87a" font-size="10" font-weight="700" letter-spacing="1.5">REFERENCE DATA</text>
+      <text x="12" y="42" fill="#e8e0c8" font-size="11">sets (parent_set_code,</text>
+      <text x="12" y="58" fill="#e8e0c8" font-size="11">dominant_colors)</text>
+      <text x="12" y="76" fill="#e8e0c8" font-size="11">cards · printings</text>
+    </g>
+
+    <g transform="translate(460, 96)">
+      <rect width="220" height="86" rx="10" fill="#0c1d12" stroke="#3b6128" stroke-width="1"/>
+      <text x="12" y="22" fill="#9cb87a" font-size="10" font-weight="700" letter-spacing="1.5">USER &amp; SYNC</text>
+      <text x="12" y="42" fill="#e8e0c8" font-size="11">inventory_items · decks</text>
+      <text x="12" y="60" fill="#e8e0c8" font-size="11">sync_state</text>
+    </g>
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- SCRIPTS -->
+  <g transform="translate(770, 700)">
+    <rect width="590" height="200" rx="14" fill="url(#tile)" stroke="#7e8aa9" stroke-width="1" stroke-opacity="0.3"/>
+    <text x="20" y="28" fill="#7e8aa9" font-size="10" font-weight="700" letter-spacing="2.5">CLI SCRIPTS</text>
+    <text x="20" y="55" fill="#e8e0c8" font-size="18" font-weight="600">Out-of-band data ingestion</text>
+
+    <g transform="translate(20, 80)">
+      <rect width="270" height="100" rx="10" fill="#1a2244" stroke="#4d597e" stroke-width="1"/>
+      <text x="12" y="22" fill="#a4b0cc" font-size="10" font-weight="700" letter-spacing="1.5">SYNC_SCRYFALL.TS</text>
+      <text x="12" y="44" fill="#e8e0c8" font-size="12" font-weight="600">3 modes</text>
+      <text x="12" y="64" fill="#a4b0cc" font-size="11">default: delta (per-set search)</text>
+      <text x="12" y="80" fill="#a4b0cc" font-size="11">--force: skip manifest cache</text>
+      <text x="12" y="96" fill="#a4b0cc" font-size="11">--bulk: full 140 MB JSON</text>
+    </g>
+
+    <g transform="translate(310, 80)">
+      <rect width="260" height="100" rx="10" fill="#1a2244" stroke="#4d597e" stroke-width="1"/>
+      <text x="12" y="22" fill="#a4b0cc" font-size="10" font-weight="700" letter-spacing="1.5">BUILD_PHASH_INDEX.PY</text>
+      <text x="12" y="44" fill="#e8e0c8" font-size="12" font-weight="600">One-time (per printing)</text>
+      <text x="12" y="64" fill="#a4b0cc" font-size="11">Downloads image_uri_small</text>
+      <text x="12" y="80" fill="#a4b0cc" font-size="11">Hashes via imagehash</text>
+      <text x="12" y="96" fill="#a4b0cc" font-size="11">Writes printings.image_phash</text>
+    </g>
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- ARROWS -->
+  <!-- Browser → web -->
+  <line x1="400" y1="222" x2="400" y2="248" stroke="#7a8aa8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="412" y="240" fill="#a4b0cc" font-size="10" font-style="italic">navigate · submit</text>
+
+  <!-- Browser → CV -->
+  <line x1="900" y1="222" x2="900" y2="248" stroke="#4ea3b8" stroke-width="2" marker-end="url(#arrowAccent)"/>
+  <text x="912" y="240" fill="#4ea3b8" font-size="10" font-style="italic">POST /recognize</text>
+
+  <!-- Browser → CDN (img) -->
+  <line x1="1200" y1="222" x2="1200" y2="248" stroke="#c9a86a" stroke-width="2" stroke-dasharray="4 4" marker-end="url(#arrowGold)"/>
+  <text x="1212" y="240" fill="#c9a86a" font-size="10" font-style="italic">&lt;img src&gt;</text>
+
+  <!-- Web → DB -->
+  <line x1="400" y1="672" x2="400" y2="698" stroke="#7a8aa8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="412" y="690" fill="#a4b0cc" font-size="10" font-style="italic">drizzle queries</text>
+
+  <!-- Web → AI -->
+  <line x1="690" y1="460" x2="1080" y2="294" stroke="#c9a86a" stroke-width="2" stroke-dasharray="6 3" marker-end="url(#arrowGold)"/>
+
+  <!-- CV → DB (preload) -->
+  <path d="M 800 672 Q 740 700 700 760" stroke="#b86fc4" stroke-width="2" stroke-dasharray="6 3" fill="none" marker-end="url(#arrow)"/>
+  <text x="700" y="730" fill="#b86fc4" font-size="10" font-style="italic">preload phash on startup</text>
+
+  <!-- Scripts → Scryfall -->
+  <line x1="1060" y1="780" x2="1080" y2="310" stroke="#c9a86a" stroke-width="2" marker-end="url(#arrowGold)"/>
+  <text x="1085" y="540" fill="#c9a86a" font-size="10" font-style="italic" transform="rotate(-87 1085 540)">scryfall fetch</text>
+
+  <!-- Scripts → DB -->
+  <line x1="850" y1="900" x2="500" y2="900" stroke="#7a8aa8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="640" y="918" fill="#a4b0cc" font-size="10" font-style="italic">upsert</text>
+
+  <!-- =================================================================== -->
+  <!-- Legend -->
+  <g transform="translate(40, 60)" font-size="10">
+    <text x="0" y="0" fill="#7e8aa9" font-weight="700" letter-spacing="2">LEGEND</text>
+    <g transform="translate(0, 14)">
+      <line x1="0" y1="0" x2="20" y2="0" stroke="#7a8aa8" stroke-width="2"/>
+      <text x="28" y="3" fill="#a4b0cc">request / response</text>
+    </g>
+    <g transform="translate(150, 14)">
+      <line x1="0" y1="0" x2="20" y2="0" stroke="#4ea3b8" stroke-width="2"/>
+      <text x="28" y="3" fill="#a4b0cc">CV pipeline</text>
+    </g>
+    <g transform="translate(280, 14)">
+      <line x1="0" y1="0" x2="20" y2="0" stroke="#c9a86a" stroke-width="2"/>
+      <text x="28" y="3" fill="#a4b0cc">external / data fetch</text>
+    </g>
+    <g transform="translate(440, 14)">
+      <rect x="0" y="-6" width="14" height="12" fill="none" stroke="#7a8aa8" stroke-dasharray="3 2"/>
+      <text x="20" y="3" fill="#a4b0cc">planned / not yet wired</text>
+    </g>
+  </g>
+
+</svg>
