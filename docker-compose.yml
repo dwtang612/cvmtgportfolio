@@ -1,3 +1,5 @@
+name: mtg_deckbuilder   # pinned so volume/network names survive a folder rename
+
 services:
   db:
     image: pgvector/pgvector:pg17
