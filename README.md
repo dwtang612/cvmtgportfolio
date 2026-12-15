@@ -1,22 +1,115 @@
-# cvmtgportfolio: MTG AI Deckbuilder
+# MTG AI Deckbuilder
 
-An AI-assisted Magic: The Gathering deckbuilder grounded in Scryfall data. Gemini handles
-embeddings and fast deck audits; Claude runs the tool-calling upgrade agent; a deterministic
-validator checks every suggestion before it reaches you.
+An AI deckbuilding assistant for Magic: The Gathering that **never invents cards**. Every card an
+LLM suggests comes from a database built from Scryfall's bulk data, and every suggested change
+passes a deterministic rules validator before you see it.
 
-Status: Phase 1 (Scryfall ingestion) done. See [CLAUDE.md](CLAUDE.md) for architecture and roadmap.
+> Status: **Phase 1 of 5 complete** (data pipeline). Search, validation, AI endpoints, and the web
+> UI are in progress. See [Roadmap](#roadmap).
 
-## Quick start
+## Why
 
-```bash
-cp .env.example .env
-docker compose up -d
+General-purpose chatbots are bad deckbuilders: they hallucinate cards, ignore format legality,
+break Commander color identity, and have no idea what a card costs today. This project grounds the
+models in real data and puts hard rules between the model and the user:
+
+- **Retrieval, not recall.** The model finds cards through a `search_cards` tool backed by
+  Postgres + pgvector, filtered by format, color identity, mana value, and budget *before* semantic
+  ranking.
+- **Deterministic validation.** Legality, singleton rules, color identity, and card existence are
+  checked in plain Python, not by asking the model to be careful.
+- **Two models, two jobs.** Gemini handles cheap, fast work (embeddings, whole-deck audits);
+  Claude handles multi-step tool use and structured add/cut suggestions.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    SF[(Scryfall bulk data)] -->|daily delta sync| ING[ingest_scryfall.py]
+    ING -->|changed cards only| GEM_E[Gemini embeddings]
+    ING --> DB[(Postgres + pgvector)]
+    GEM_E --> DB
+    UI[Web UI] --> API[FastAPI]
+    API -->|/deck/analyze| GEM_F[Gemini Flash audit]
+    API -->|/deck/suggest| CL[Claude agent]
+    CL -->|search_cards tool| DB
+    CL --> VAL[Deterministic validator]
+    VAL --> API
 ```
 
-Postgres 17 + pgvector comes up on `localhost:5433` with `db/schema.sql` applied.
+## What works today
 
-## License
+- **Delta ingestion** of ~35,000 Oracle cards in about 12 seconds. A content hash over the
+  rules-relevant text means daily runs only re-embed cards whose text actually changed (new cards,
+  errata), not all 35k.
+- **Real budget prices.** Scryfall's per-card price comes from one "most recognizable" printing
+  (Dark Ritual: $11.47). The pipeline scans every printing and stores the cheapest real paper copy
+  ($0.44), so "under $5 per card" means what it says.
+- **Safe syncing.** Streaming parse of gzipped JSONL, per-batch commits, a run log, and pruning of
+  removed cards that refuses to run if a download looks truncated.
+- **Dev card browser** at `localhost:8010` with filters for format, color identity, type, mana
+  value, and price, plus sorting.
+- **28 tests** (pytest) covering field mapping for double-faced, split, adventure, and meld cards,
+  delta behavior, pricing rules, and pruning against a real Postgres.
 
-MIT. See [LICENSE](LICENSE).
+## Roadmap
 
-Card data and images from [Scryfall](https://scryfall.com/). Unofficial; not endorsed by Wizards of the Coast.
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Schema, Scryfall delta ingestion, embeddings, cheapest-printing prices | Done |
+| 2 | `search_cards` (SQL filters + vector similarity), decklist parser, deck validator | In progress |
+| 3 | `POST /deck/analyze` (Gemini Flash), `POST /deck/suggest` (Claude + tool calling) | Planned |
+| 4 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel | Planned |
+| 5 | GitHub Actions daily sync | Planned |
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| API | Python 3.13, FastAPI, psycopg 3 |
+| Database | PostgreSQL 17 + pgvector (HNSW, cosine) |
+| Embeddings, fast audits | Google Gemini (`gemini-embedding-001` at 768 dims, `gemini-2.5-flash`) |
+| Deckbuilding agent | Anthropic Claude (tool calling, structured JSON output) |
+| Frontend | Next.js + TypeScript + Tailwind (Phase 4) |
+| Tooling | uv, ruff, pytest, Docker Compose, GitHub Actions |
+
+## Run it locally
+
+Requires Docker and [uv](https://docs.astral.sh/uv/).
+
+```bash
+cp .env.example .env                 # add GEMINI_API_KEY / ANTHROPIC_API_KEY when needed
+docker compose up -d                 # Postgres + pgvector on localhost:5433
+uv sync --project backend
+
+# Load cards (no API key needed with --skip-embed)
+uv run --project backend python scripts/ingest_scryfall.py --skip-embed
+
+# Browse them at http://localhost:8010
+uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
+
+# Tests
+cd backend && uv run pytest
+```
+
+## Project layout
+
+```
+db/schema.sql                  Postgres schema (cards, sync_runs, pgvector indexes)
+scripts/ingest_scryfall.py     Daily sync: download, upsert, price pass, embed, prune
+backend/app/ingest/            Scryfall field mapping (pure) and SQL
+backend/app/services/          Gemini embedder (shared by ingestion and search)
+backend/app/api/               FastAPI routes
+backend/tests/                 pytest suite
+CLAUDE.md                      Architecture notes and conventions
+```
+
+## License and data
+
+Code is MIT licensed; see [LICENSE](LICENSE).
+
+Card data and images are provided by [Scryfall](https://scryfall.com/) under their
+[API guidelines](https://scryfall.com/docs/api). This project is unofficial Fan Content permitted
+under the [Wizards of the Coast Fan Content Policy](https://company.wizards.com/en/legal/fancontentpolicy).
+Not approved or endorsed by Wizards. Portions of the materials used are property of Wizards of the
+Coast. ©Wizards of the Coast LLC.
