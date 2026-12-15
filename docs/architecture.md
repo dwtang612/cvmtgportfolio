@@ -14,7 +14,8 @@ database, and every suggested change passes a deterministic validator.
 - [x] Step 1: repo setup, `.gitignore`, `CLAUDE.md`, `docker-compose.yml`, `db/schema.sql`
 - [x] Phase 1: `scripts/ingest_scryfall.py` (delta ingestion + embeddings), 28 tests passing; live run verified 2026-12-14 (35,056 cards, ~6s without embeddings, 71 MB table)
 - [ ] Phase 2: `search_cards` service + `core/validator.py`
-- [ ] Phase 3: `POST /deck/analyze` (Gemini), `POST /deck/suggest` (Claude)
+- [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own key
+  (bring-your-own-key, either provider), with the launch checklist below built in, not bolted on
 - [ ] Phase 4: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
 - [ ] Phase 5: `.github/workflows/sync_scryfall.yml` daily sync
 
@@ -23,8 +24,13 @@ database, and every suggested change passes a deterministic validator.
 - **v1 has no accounts.** The frontend is a Next.js static export (`output: "export"`) served
   from GitHub Pages; it calls the FastAPI backend on a separate host, with a hosted
   Postgres + pgvector. No server components that fetch at request time, no Next API routes.
-- **API keys never reach the frontend.** Gemini/Claude are called only by the backend; the
-  page talks only to our API. Backend CORS allows the Pages origin.
+- **Bring your own key (BYOK) for all LLM calls.** Users paste their own Anthropic or Gemini API
+  key; it is kept in browser `localStorage` and sent with each AI request in an
+  `X-Provider-Key` header (plus `X-Provider: anthropic | gemini`). The backend uses it for that
+  one request and discards it. Strangers can only spend their own money.
+- **Our own keys never reach the frontend.** The only key we pay for is the Gemini key used for
+  embeddings (card corpus at ingestion, user queries at search time); it lives in backend env
+  only. Backend CORS allows the Pages origin.
 - **Saved decks live in browser `localStorage`** as versioned JSON (`{"version": 1, ...}`)
   keyed by Scryfall IDs, never by card name, so a later account system can import them.
 - **Later (unscheduled): accounts + inventory.** Login via a hosted auth service (Supabase
@@ -33,13 +39,57 @@ database, and every suggested change passes a deterministic validator.
   condition), so it needs a `printings` table; `cards` today is one row per Oracle card.
   Import reuses the decklist parser's name resolution.
 
-## Hybrid AI architecture
+### Launch checklist (blocks going public)
 
-| Job | Provider | Model (default, overridable via env) | Why |
+**User key handling.** We hold other people's keys for a few seconds per request; treat them
+like passwords.
+
+- [ ] **Never stored**: no DB column, cache, session, analytics, or background job ever receives
+  a user key. It lives in a local variable for the duration of one request.
+- [ ] **Never logged**: scrub `X-Provider-Key` from access logs, error responses, exception
+  traces, and error-reporting payloads. A test sends a request with a sentinel key, forces
+  success and failure paths, and asserts the sentinel appears in no captured log output.
+- [ ] **No server-side LLM key fallback**: a request without a user key gets `401`, never a
+  silent fallback to a key of ours. Phase 3 removes `ANTHROPIC_API_KEY` and `CLAUDE_MODEL` from
+  `config.py` and `.env.example`; local development uses BYOK like everyone else.
+- [ ] **HTTPS only**: the deployed API rejects plain HTTP; no endpoint accepts a key otherwise.
+- [ ] **Clear failures**: a rejected or out-of-credit key returns a plain message naming the
+  provider ("your Anthropic key was rejected"), never echoing the key or the provider's raw
+  error body.
+- [ ] **Stated on the page**: the UI says the key is sent to our server per request, used once,
+  and never stored, and that statement is kept true.
+
+**Limits that protect the user's money and our server.**
+
+- [ ] **Request size limits**: reject decklists over 250 lines and goal text over 500 characters
+  before any LLM call; cap the agent's `search_cards` tool loop at a fixed number of iterations
+  and `max_tokens` per request, so one request has a bounded cost on the user's key.
+- [ ] **Cheap paths first**: parse and validate the deck before calling any model, so malformed
+  input never costs anything; cache audits by deck hash so repeat requests are free.
+
+**Limits that protect our own key (embeddings).**
+
+- [ ] **Per-client rate limit on search**: every `search_cards` call embeds the query with our
+  Gemini key, including the agent's tool calls. Rate limit by client IP, returning `429` with
+  `Retry-After`. In-memory counters are fine while the backend is a single instance; use a
+  shared store (e.g. Redis) before scaling out. Behind a proxy, read the client IP from the
+  host's trusted forwarding header, never a client-supplied one.
+- [ ] **Global daily embedding budget** in the backend (calls per day across all clients,
+  `503` when hit), plus budget alerts and quotas on the Gemini project as the last line of
+  defense.
+
+## AI architecture
+
+LLM work goes through a provider interface (`services/llm/`) with an Anthropic and a Gemini
+implementation; the user's key decides which one serves the request. Both providers must do
+both jobs, so prompts, the `search_cards` tool schema, and the final JSON schema are defined
+once and adapted per provider.
+
+| Job | Who pays | Model (default, overridable via env) | Notes |
 |---|---|---|---|
-| Card + query embeddings | Google Gemini (`google-genai` SDK) | `gemini-embedding-001`, `output_dimensionality=768` | Cheap, batchable; 768 dims fits `vector(768)` |
-| Fast whole-deck audit (`/deck/analyze`) | Google Gemini | `gemini-2.5-flash` | Low latency, large context for 100 cards of oracle text |
-| Upgrade agent with tool calling (`/deck/suggest`) | Anthropic (`anthropic` SDK) | `claude-sonnet-5-5` | Multi-step `search_cards` tool use, rules reasoning, strict JSON diffs |
+| Card + query embeddings | Us (our Gemini key) | `gemini-embedding-001`, `output_dimensionality=768` | Must stay one model: query vectors are only comparable to card vectors from the same model, so users' keys are never used here |
+| Whole-deck audit (`/deck/analyze`) | User (BYOK) | `gemini-2.5-flash` or `claude-haiku-5-5` | Fast and cheap; large context for 100 cards of oracle text |
+| Upgrade agent with tool calling (`/deck/suggest`) | User (BYOK) | `claude-sonnet-5-5` or `gemini-2.5-pro` | Multi-step `search_cards` tool use, rules reasoning, strict JSON diffs |
 
 Embedding notes:
 - `text-embedding-004` was retired by Google in early 2026; `gemini-embedding-001` replaces it.
@@ -50,10 +100,12 @@ Embedding notes:
   (null out `embedding`, rerun ingestion); never mix vectors from two models.
 
 Request flow for `/deck/suggest`:
-1. Parse decklist -> resolve every line to an `oracle_id` (validator, exact match).
-2. Gemini audit (or a cached one passed in by the client).
-3. Claude gets: deck (names + oracle text), audit, user goal, and one tool: `search_cards`.
-4. Claude must end with JSON `{"add": [...], "cut": [...], "reason": "..."}` (enforced via a
+1. Parse decklist -> resolve every line to an `oracle_id` (validator, exact match). No key needed;
+   invalid decks are rejected here for free.
+2. Audit with the user's provider (or a cached one passed in by the client).
+3. The user's model gets: deck (names + oracle text), audit, user goal, and one tool:
+   `search_cards`.
+4. The model must end with JSON `{"add": [...], "cut": [...], "reason": "..."}` (enforced via a
    final forced tool call / schema, not by asking nicely).
 5. Every `add` re-resolved against the DB and run through the validator (legality, color identity,
    singleton, budget). Invalid suggestions are dropped and reported, never silently "fixed".
@@ -178,7 +230,7 @@ With selective filters, HNSW can return fewer than `k` rows; set
 │   │   ├── config.py        # pydantic-settings, reads .env
 │   │   ├── db.py            # psycopg3 pool
 │   │   ├── core/validator.py
-│   │   ├── services/        # search_cards, gemini_client, claude_agent
+│   │   ├── services/        # search_cards, embeddings, llm/ (provider interface + anthropic/gemini)
 │   │   └── api/             # deck routes
 │   └── tests/               # pytest; fixtures are tiny curated JSON, never bulk dumps
 ├── scripts/ingest_scryfall.py
