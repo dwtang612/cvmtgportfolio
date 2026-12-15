@@ -61,7 +61,7 @@ flowchart LR
   re-checked by the validator; bad suggestions are dropped and reported, never shown as
   valid. Keys are sent per request, used once, and never stored or logged (tested).
 - **Free deck checking** (`POST /deck/validate`) and per-IP rate limits on every public route.
-- **252 tests** (pytest), plus 20 opt-in checks against the real card database (`--live`).
+- **260 tests** (pytest, 99% coverage), plus 20 opt-in checks against the real card database (`--live`).
   Claude is faked at the HTTP layer in tests, so the suite needs no key and costs nothing.
 
 ## Roadmap
