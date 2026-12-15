@@ -69,6 +69,13 @@ def test_list_defaults_to_popularity_with_unranked_last(client):
         ({"max_price": 2}, [SOL]),  # unpriced cards are excluded by a price cap
         ({"q": "o", "max_cmc": 1, "identity": "U"}, [SOL, DELVER_NAME]),  # filters combine
         ({"q": "no such card"}, []),
+        ({"format": "vintage"}, [SOL]),  # restricted counts as playable
+        # LIKE wildcards are literal characters, not "match anything"
+        ({"q": "%"}, []),
+        ({"q": "_"}, []),
+        ({"text": "%"}, []),
+        ({"type": "_"}, []),
+        ({"q": "//"}, [DELVER_NAME, FIRE]),  # ordinary punctuation still matches
     ],
 )
 def test_filters(client, params, expected):

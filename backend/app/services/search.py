@@ -142,7 +142,7 @@ def _validate_and_build(query: str, f: SearchFilters, k: int) -> tuple[list[str]
         if len(text) > MAX_TYPE_CHARS:
             raise SearchError(f"The type filter is over {MAX_TYPE_CHARS} characters.")
         where.append(r"type_line ILIKE %(type_pattern)s ESCAPE '\'")
-        params["type_pattern"] = f"%{_escape_like(text)}%"
+        params["type_pattern"] = f"%{escape_like(text)}%"
     if f.max_price is not None:
         if f.max_price < 0:
             raise SearchError("max_price cannot be negative.")
@@ -154,7 +154,7 @@ def _validate_and_build(query: str, f: SearchFilters, k: int) -> tuple[list[str]
     return where, params
 
 
-def _escape_like(text: str) -> str:
+def escape_like(text: str) -> str:
     """Make % and _ in user text literal inside ILIKE."""
     return text.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
 

@@ -2,7 +2,7 @@ name: mtg_deckbuilder   # pinned so volume/network names survive a folder rename
 
 services:
   db:
-    image: pgvector/pgvector:pg17
+    image: postgres:17   # plain Postgres; no extensions needed
     container_name: mtg_deckbuilder_db
     environment:
       POSTGRES_USER: mtg
