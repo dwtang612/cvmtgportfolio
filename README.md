@@ -1,11 +1,11 @@
 # MTG AI Deckbuilder
 
-An AI deckbuilding assistant for Magic: The Gathering that **never invents cards**. Every card an
-LLM suggests comes from a database built from Scryfall's bulk data, and every suggested change
+An AI deckbuilding assistant for Magic: The Gathering that **never invents cards**. Every card
+Claude suggests comes from a database built from Scryfall's bulk data, and every suggested change
 passes a deterministic rules validator before you see it.
 
-> Status: **Phase 1 of 5 complete** (data pipeline). Search, validation, AI endpoints, and the web
-> UI are in progress. See [Roadmap](#roadmap).
+> Status: **Phases 1 and 2 complete** (data pipeline, search, decklist parsing, validation). AI
+> endpoints, accounts with inventory, and the web UI are next. See [Roadmap](#roadmap).
 
 ## Why
 
@@ -13,26 +13,24 @@ General-purpose chatbots are bad deckbuilders: they hallucinate cards, ignore fo
 break Commander color identity, and have no idea what a card costs today. This project grounds the
 models in real data and puts hard rules between the model and the user:
 
-- **Retrieval, not recall.** The model finds cards through a `search_cards` tool backed by
-  Postgres + pgvector, filtered by format, color identity, mana value, and budget *before* semantic
-  ranking.
+- **Retrieval, not recall.** The model finds cards through a `search_cards` tool: Postgres
+  full-text search tuned for Magic wording, with format, color identity, mana value, and budget
+  as hard filters.
 - **Deterministic validation.** Legality, singleton rules, color identity, and card existence are
   checked in plain Python, not by asking the model to be careful.
-- **Bring your own key.** Audits and suggestions run on the user's own Anthropic or Gemini API
-  key, behind one provider interface, so either provider can do both jobs. Keys are used once per
-  request and never stored. The only AI cost the project pays is query embeddings for search.
+- **Bring your own key.** Audits and suggestions run on Claude with the user's own Anthropic API
+  key, used once per request and never stored. Everything else (search, validation, browsing)
+  needs no key, and the project pays for no AI at all.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     SF[(Scryfall bulk data)] -->|daily delta sync| ING[ingest_scryfall.py]
-    ING -->|changed cards only| GEM_E[Gemini embeddings]
-    ING --> DB[(Postgres + pgvector)]
-    GEM_E --> DB
+    ING --> DB[(Postgres 17, full-text search)]
     UI[Web UI] --> API[FastAPI]
-    API -->|/deck/analyze| AUD[Deck audit: Claude or Gemini, user's key]
-    API -->|/deck/suggest| AG[Upgrade agent: Claude or Gemini, user's key]
+    API -->|/deck/analyze| AUD[Deck audit: Claude, user's key]
+    API -->|/deck/suggest| AG[Upgrade agent: Claude, user's key]
     AG -->|search_cards tool| DB
     AG --> VAL[Deterministic validator]
     VAL --> API
@@ -40,9 +38,8 @@ flowchart LR
 
 ## What works today
 
-- **Delta ingestion** of ~35,000 Oracle cards in about 12 seconds. A content hash over the
-  rules-relevant text means daily runs only re-embed cards whose text actually changed (new cards,
-  errata), not all 35k.
+- **Delta ingestion** of ~35,000 Oracle cards in about 12 seconds, with no API keys. A content
+  hash over the rules text flags errata, and unchanged rows are never rewritten.
 - **Real budget prices.** Scryfall's per-card price comes from one "most recognizable" printing
   (Dark Ritual: $11.47). The pipeline scans every printing and stores the cheapest real paper copy
   ($0.44), so "under $5 per card" means what it says.
@@ -50,27 +47,32 @@ flowchart LR
   removed cards that refuses to run if a download looks truncated.
 - **Dev card browser** at `localhost:8010` with filters for format, color identity, type, mana
   value, and price, plus sorting.
-- **28 tests** (pytest) covering field mapping for double-faced, split, adventure, and meld cards,
-  delta behavior, pricing rules, and pruning against a real Postgres.
+- **Card search** (`search_cards`): search-box syntax (`"destroy all creatures"`, `OR`, `-word`),
+  a custom text config that keeps words like *all*, *target*, *each* and *you* (Postgres's
+  default drops them, which turns "destroy all creatures" into "destroy target creature"),
+  and hard filters.
+- **Decklist parser and validator**: Moxfield, Archidekt and MTGA exports; legality, singleton,
+  color identity, commander pairing, meld results, and name collisions in Scryfall's real data.
+- **186 tests** (pytest), plus 20 opt-in checks against the real card database (`--live`).
 
 ## Roadmap
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Schema, Scryfall delta ingestion, embeddings, cheapest-printing prices | Done |
-| 2 | `search_cards` (SQL filters + vector similarity), decklist parser, deck validator | In progress |
-| 3 | `POST /deck/analyze` and `POST /deck/suggest` (tool calling) on the user's own Anthropic or Gemini key | Planned |
-| 4 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel | Planned |
-| 5 | GitHub Actions daily sync | Planned |
+| 1 | Schema, Scryfall delta ingestion, cheapest-printing prices | Done |
+| 2 | `search_cards` (full-text search + SQL filters), decklist parser, deck validator | Done |
+| 3 | `POST /deck/analyze` and `POST /deck/suggest` (tool calling) on the user's own Anthropic key | Planned |
+| 4 | Accounts and inventory tracking (free, no AI key): hosted sign-in, per-printing counts, CSV/Excel import | Planned |
+| 5 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel, collection dashboard | Planned |
+| 6 | GitHub Actions daily sync | Planned |
 
 ## Tech stack
 
 | Layer | Choice |
 |---|---|
 | API | Python 3.13, FastAPI, psycopg 3 |
-| Database | PostgreSQL 17 + pgvector (HNSW, cosine) |
-| Embeddings | Google Gemini (`gemini-embedding-001` at 768 dims) |
-| Audits, deckbuilding agent | User's choice of Anthropic Claude or Google Gemini (bring your own key; tool calling, structured JSON output) |
+| Database | PostgreSQL 17 (full-text search with a Magic-aware text config) |
+| Audits, deckbuilding agent | Anthropic Claude on the user's own key (tool calling, structured JSON output) |
 | Frontend | Next.js + TypeScript + Tailwind (Phase 5) |
 | Tooling | uv, ruff, pytest, Docker Compose, GitHub Actions |
 
@@ -79,12 +81,12 @@ flowchart LR
 Requires Docker and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-cp .env.example .env                 # add GEMINI_API_KEY / ANTHROPIC_API_KEY when needed
-docker compose up -d                 # Postgres + pgvector on localhost:5433
+cp .env.example .env                 # no API keys needed
+docker compose up -d                 # Postgres 17 on localhost:5433
 uv sync --project backend
 
-# Load cards (no API key needed with --skip-embed)
-uv run --project backend python scripts/ingest_scryfall.py --skip-embed
+# Load cards (about 12 seconds plus the price pass)
+uv run --project backend python scripts/ingest_scryfall.py
 
 # Browse them at http://localhost:8010
 uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
@@ -96,10 +98,11 @@ cd backend && uv run pytest
 ## Project layout
 
 ```
-db/schema.sql                  Postgres schema (cards, sync_runs, pgvector indexes)
-scripts/ingest_scryfall.py     Daily sync: download, upsert, price pass, embed, prune
+db/schema.sql                  Postgres schema (cards, sync_runs, full-text search config)
+scripts/ingest_scryfall.py     Daily sync: download, upsert, price pass, prune
 backend/app/ingest/            Scryfall field mapping (pure) and SQL
-backend/app/services/          Gemini embedder (shared by ingestion and search)
+backend/app/core/              Decklist parser and deck validator (pure, no DB)
+backend/app/services/          search_cards and deck validation (DB-backed)
 backend/app/api/               FastAPI routes
 backend/tests/                 pytest suite
 docs/architecture.md           Architecture, schema, and conventions

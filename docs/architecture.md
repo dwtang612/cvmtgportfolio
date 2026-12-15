@@ -6,7 +6,7 @@ If code and this document disagree, fix one of them in the same change.
 ## What this is
 
 A Magic: The Gathering deckbuilding assistant grounded in Scryfall bulk data.
-The LLMs never invent cards: every card they mention must come back from our
+Claude, on the user's own API key, is the only AI. It never invents cards: every card they mention must come back from our
 database, and every suggested change passes a deterministic validator.
 
 History: the project began as a Next.js inventory tracker with photo card recognition, then
@@ -16,16 +16,18 @@ that retired design; nothing in it reflects the current system.
 ## Status
 
 - [x] Step 1: repo setup, `.gitignore`, `docker-compose.yml`, `db/schema.sql`
-- [x] Phase 1: `scripts/ingest_scryfall.py` (delta ingestion + embeddings), 28 tests passing; live run verified 2026-12-14 (35,056 cards, ~6s without embeddings, 71 MB table)
+- [x] Phase 1: `scripts/ingest_scryfall.py` (delta ingestion, prices, pruning); live run verified
+  2026-12-14 (35,056 cards, ~6s, 71 MB table). Embedding step removed 2026-12-15 (see below)
 - [ ] Phase 2: `search_cards` service + `core/validator.py`
   - [x] `core/decklist_parser.py` + `core/validator.py` + `services/deck_validation.py`;
     166 tests passing plus 13 live-data tests (`--live`), 98% coverage, 2026-12-15
-  - [ ] `search_cards` service
-- [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own key
-  (bring-your-own-key, either provider), with the launch checklist below built in, not bolted on
+  - [x] `services/search.py` `search_cards` (Postgres full-text search); 40 tests plus live
+    search checks on all 35,056 cards; 186 tests + 20 live, 2026-12-15
+- [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own Anthropic key
+  (bring-your-own-key), with the launch checklist below built in, not bolted on
 - [ ] Phase 4: accounts + inventory (hosted auth, `printings` and `inventory_items` tables,
-  inventory API, CSV/Excel import); see "Accounts and inventory" below. Needs no LLM key, so it
-  is the free tier every user gets
+  inventory API, CSV/Excel import); see "Accounts and inventory" below. Needs no AI key, so it
+  is part of the free tier every user gets
 - [ ] Phase 5: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
 - [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync
 
@@ -33,20 +35,21 @@ that retired design; nothing in it reflects the current system.
 
 - **Static frontend.** The frontend is a Next.js static export (`output: "export"`) served
   from GitHub Pages; it calls the FastAPI backend on a separate host, with a hosted
-  Postgres + pgvector. No server components that fetch at request time, no Next API routes.
-- **Bring your own key (BYOK) for all LLM calls.** Users paste their own Anthropic or Gemini API
-  key; it is kept in browser `localStorage` and sent with each AI request in an
-  `X-Provider-Key` header (plus `X-Provider: anthropic | gemini`). The backend uses it for that
-  one request and discards it. Strangers can only spend their own money.
-- **Our own keys never reach the frontend.** The only key we pay for is the Gemini key used for
-  embeddings (card corpus at ingestion, user queries at search time); it lives in backend env
-  only. Backend CORS allows the Pages origin.
+  plain Postgres 17. No server components that fetch at request time, no Next API routes.
+- **Claude only, bring your own key (BYOK) (decided 2026-12-15).** Users paste their own
+  Anthropic API key; it is kept in browser `localStorage` and sent with each AI request in an
+  `X-Provider-Key` header. The backend uses it for that one request and discards it.
+  Strangers can only spend their own money. Everything that is not AI (search, validation,
+  browsing) needs no key at all.
+- **We pay for no AI.** There is no key of ours anywhere: Gemini embeddings were removed and
+  card search is Postgres full-text search. Our only running costs are hosting and the DB.
+  Backend CORS allows the Pages origin.
 - **Saved decks live in browser `localStorage`** as versioned JSON (`{"version": 1, ...}`)
   keyed by Scryfall IDs, never by card name, so the account system can import them.
 - **Two tiers (decided 2026-12-15).** Free for everyone: accounts, inventory tracking, the
   collection dashboard, card search, and deck validation; none of these call an LLM. With
-  their own key: AI audits and suggestions (BYOK). Gemini users can get a free key from
-  Google AI Studio; we never put our own key behind the LLM features.
+  their own Anthropic key: AI audits and suggestions (BYOK). There is no free AI tier: we
+  never put a key of ours behind the AI features, so users without a key get everything else.
 - **Accounts + inventory are Phase 4**, after the AI endpoints and before the frontend, so v1
   launches with them. Design in "Accounts and inventory" below.
 
@@ -78,16 +81,13 @@ like passwords.
 - [ ] **Cheap paths first**: parse and validate the deck before calling any model, so malformed
   input never costs anything; cache audits by deck hash so repeat requests are free.
 
-**Limits that protect our own key (embeddings).**
+**Limits that protect our server.**
 
-- [ ] **Per-client rate limit on search**: every `search_cards` call embeds the query with our
-  Gemini key, including the agent's tool calls. Rate limit by client IP, returning `429` with
-  `Retry-After`. In-memory counters are fine while the backend is a single instance; use a
-  shared store (e.g. Redis) before scaling out. Behind a proxy, read the client IP from the
-  host's trusted forwarding header, never a client-supplied one.
-- [ ] **Global daily embedding budget** in the backend (calls per day across all clients,
-  `503` when hit), plus budget alerts and quotas on the Gemini project as the last line of
-  defense.
+- [ ] **Per-client rate limit** on public endpoints (search, validation, AI routes), by client
+  IP, returning `429` with `Retry-After`. Search costs only DB time now, so the limit guards
+  the server, not a bill. In-memory counters are fine while the backend is a single instance;
+  use a shared store (e.g. Redis) before scaling out. Behind a proxy, read the client IP from
+  the host's trusted forwarding header, never a client-supplied one.
 
 **Account data (Phase 4).**
 
@@ -100,39 +100,36 @@ like passwords.
 
 ## AI architecture
 
-LLM work goes through a provider interface (`services/llm/`) with an Anthropic and a Gemini
-implementation; the user's key decides which one serves the request. Both providers must do
-both jobs, so prompts, the `search_cards` tool schema, and the final JSON schema are defined
-once and adapted per provider.
+Claude is the only model, always on the user's key (`services/llm/`, Phase 3). Prompts, the
+`search_cards` tool schema, and the final JSON schema are defined once.
 
 | Job | Who pays | Model (default, overridable via env) | Notes |
 |---|---|---|---|
-| Card + query embeddings | Us (our Gemini key) | `gemini-embedding-001`, `output_dimensionality=768` | Must stay one model: query vectors are only comparable to card vectors from the same model, so users' keys are never used here |
-| Whole-deck audit (`/deck/analyze`) | User (BYOK) | `gemini-2.5-flash` or `claude-haiku-5-5` | Fast and cheap; large context for 100 cards of oracle text |
-| Upgrade agent with tool calling (`/deck/suggest`) | User (BYOK) | `claude-sonnet-5-5` or `gemini-2.5-pro` | Multi-step `search_cards` tool use, rules reasoning, strict JSON diffs |
+| Whole-deck audit (`/deck/analyze`) | User (BYOK) | `claude-haiku-5-5` | Fast and cheap; 100 cards of oracle text fit easily |
+| Upgrade agent with tool calling (`/deck/suggest`) | User (BYOK) | `claude-sonnet-5-5` | Multi-step `search_cards` tool use, rules reasoning, strict JSON diffs |
+| Card search (`search_cards`) | Nobody | none: Postgres full-text search | Claude writes keyword queries ("destroy all creatures"); SQL does the matching |
 
-Embedding notes:
-- `text-embedding-004` was retired by Google in early 2026; `gemini-embedding-001` replaces it.
-  It defaults to 3072 dims; we request 768 (Matryoshka truncation). Truncated vectors are
-  NOT unit length, so L2-normalize before storing and before querying.
-- Use `task_type="RETRIEVAL_DOCUMENT"` for cards and `"RETRIEVAL_QUERY"` for user queries.
-- Store the model name in `cards.embedding_model`. Changing models means re-embedding everything
-  (null out `embedding`, rerun ingestion); never mix vectors from two models.
+Why no embeddings (2026-12-15): semantic search needed a Gemini key of ours (a bill, rate
+limits, a budget to guard) or a self-hosted embedding model. Full-text search with
+Magic-aware settings finds the obvious cards on the live data (tested), and the agent
+compensates for vague goals by trying several keyword queries. Revisit only if live testing
+of `/deck/suggest` shows search, not reasoning, is the bottleneck.
 
 Request flow for `/deck/suggest`:
 1. Parse decklist -> resolve every line to an `oracle_id` (validator, exact match). No key needed;
    invalid decks are rejected here for free.
-2. Audit with the user's provider (or a cached one passed in by the client).
-3. The user's model gets: deck (names + oracle text), audit, user goal, and one tool:
-   `search_cards`.
-4. The model must end with JSON `{"add": [...], "cut": [...], "reason": "..."}` (enforced via a
+2. Audit with Claude on the user's key (or a cached audit passed in by the client).
+3. Claude gets: deck (names + oracle text), audit, user goal, and one tool: `search_cards`.
+4. Claude must end with JSON `{"add": [...], "cut": [...], "reason": "..."}` (enforced via a
    final forced tool call / schema, not by asking nicely).
 5. Every `add` re-resolved against the DB and run through the validator (legality, color identity,
    singleton, budget). Invalid suggestions are dropped and reported, never silently "fixed".
 
 ## Database (`db/schema.sql`)
 
-Postgres 17 + pgvector, local via `docker compose up -d` on host port **5433**.
+Postgres 17 (no extensions), local via `docker compose up -d` on host port **5433**.
+(The compose file still uses the `pgvector/pgvector:pg17` image, which is plain Postgres 17
+plus an unused extension; switch to `postgres:17` on a fresh volume whenever convenient.)
 Portable to Supabase/Neon: the schema is idempotent, just run it against their URL.
 
 `cards` (one row per Oracle card, PK `oracle_id`):
@@ -156,9 +153,8 @@ Portable to Supabase/Neon: the schema is idempotent, just run it against their U
 | `prices_usd` | numeric(10,2) | **Cheapest real paper printing**, any finish, from `default_cards` (see price pass). Seeded on insert from the oracle printing (`usd`, then `usd_foil`, then `usd_etched`) |
 | `image_uris` | jsonb | URLs only: `small, normal, large, art_crop`. Multi-face: `{"faces": [{...}, {...}]}` from `card_faces[].image_uris` |
 | `scryfall_uri` | text | link out |
-| `content_hash` | char(64) | sha256 of the embedding text only (see below) |
-| `embedding` | vector(768) | null until embedded |
-| `embedding_model`, `embedded_at` | text, timestamptz | provenance |
+| `content_hash` | char(64) | sha256 of the rules text only (see below) |
+| `search_tsv` | tsvector | generated by Postgres from name (weight A), type line (B), rules text (C) with the `mtg_english` config; GIN-indexed |
 
 `sync_runs`: one row per ingestion run (counts, status, error).
 
@@ -179,17 +175,16 @@ Portable to Supabase/Neon: the schema is idempotent, just run it against their U
   (`sync_runs.cards_removed`). Refused (`PruneRefused`) if the file holds < 90% of current rows,
   so a truncated download can never wipe the table.
 - Never store: flavor text, artist, illustration ids, prices other than USD, image blobs.
-- Embedding text = `name | mana_cost | type_line | oracle_text` (faces joined). `content_hash` is
+- Rules text = `name | mana_cost | type_line | oracle_text` (faces joined). `content_hash` is
   sha256 of exactly that string. Prices/legalities/ranks are upserted every run but do NOT change
-  the hash, so daily runs only re-embed cards whose rules text actually changed (errata, new cards).
-- Upsert with `INSERT ... ON CONFLICT (oracle_id) DO UPDATE`; when the hash differs, set
-  `embedding = NULL` so the embed step picks it up. A `WHERE (...) IS DISTINCT FROM (...)` guard
-  skips no-op updates so unchanged rows are not rewritten every day.
-- Embed step works off the DB backlog (`embedding IS NULL`), most-played first (`edhrec_rank`),
-  100 texts per Gemini call, retry with backoff on 408/429/5xx, one commit per batch so a crash
-  loses at most one batch. Writes are guarded by `content_hash` so a stale vector is never stored.
-- If Scryfall's `updated_at` is not newer than the last successful run, the download is skipped
-  (override with `--force`) and only the embedding backlog is processed.
+  the hash, so a changed hash means errata (`sync_runs.cards_updated`), e.g. to invalidate
+  cached audits later.
+- Upsert with `INSERT ... ON CONFLICT (oracle_id) DO UPDATE`. A `WHERE (...) IS DISTINCT FROM
+  (...)` guard skips no-op updates so unchanged rows are not rewritten every day.
+  `search_tsv` is a generated column, so search text follows errata with no extra step.
+- No API keys: ingestion talks only to Scryfall.
+- If Scryfall's `updated_at` is not newer than the last successful run, nothing is downloaded
+  and no run is recorded (override with `--force`).
 
 - Price pass: `oracle_cards` prices ONE "most recognizable" printing (Dark Ritual: $11.61 Marvel
   precon vs $0.44 cheapest of 49 printings), useless for budget goals. After the oracle upsert,
@@ -199,15 +194,14 @@ Portable to Supabase/Neon: the schema is idempotent, just run it against their U
   `prices_usd` on conflict, so the two writers never fight. `--skip-prices` skips the pass.
 
 Code map: `backend/app/ingest/scryfall_mapping.py` (pure mapping + hashing),
-`backend/app/ingest/repository.py` (SQL), `backend/app/services/embeddings.py` (Gemini, shared
-with search), `scripts/ingest_scryfall.py` (CLI orchestration).
+`backend/app/ingest/repository.py` (SQL), `scripts/ingest_scryfall.py` (CLI orchestration).
 
 Data quirks seen in the live file (relevant to Phase 2):
 - Names are NOT unique: Un-set variants (Everythingamajig x6) and playtest cards share names with
   real cards (Pick Your Poison, Red Herring, Fast // Furious). Name resolution must prefer the row
   legal in the requested format, then lowest `edhrec_rank`; report ambiguity instead of guessing.
 - 1,616 cards are legal in no format (Un-cards, old "Summon" promos, Stickers). Format filters
-  exclude them; they sort last in the embedding backlog (`edhrec_rank` NULL).
+  exclude them; they have no `edhrec_rank`, so popularity sorts put them last.
 - Meld results (e.g. Brisela) exist as their own rows; they are not deckable on their own and
   the validator rejects them. Empty `mana_cost` does NOT identify them: front-face meld lands
   (Hanweir Battlements, Argoth) have none either. A meld result is `layout = 'meld'` with no
@@ -217,20 +211,34 @@ Data quirks seen in the live file (relevant to Phase 2):
   Brainstorm", 20+ staples). Name resolution must prefer a full-name match over a face match,
   or every deck with Lightning Bolt comes back "ambiguous".
 
-### Search rules (Phase 2)
+### Search rules (Phase 2, `services/search.py`)
 
-Filter in SQL first, then rank by cosine distance:
+`search_cards(conn, query, SearchFilters(...), k, sort)`: Postgres full-text search, no AI, no
+key. The query goes through `websearch_to_tsquery('mtg_english', ...)`, so it accepts
+search-box syntax: `destroy creature` (all words), `"destroy all creatures"` (phrase),
+`counter OR return`, `removal -creature`.
 ```sql
-WHERE color_identity <@ %(identity)s::text[]
-  AND legalities @> jsonb_build_object(%(format)s, 'legal')
+FROM cards, websearch_to_tsquery('mtg_english', %(query)s) AS q(tsq)
+WHERE search_tsv @@ q.tsq
+  AND NOT (layout = 'meld' AND oracle_text NOT ILIKE '%meld%')   -- no meld results
+  AND legalities ->> %(format)s IN ('legal', 'restricted')
+  AND color_identity <@ %(identity)s::text[]
   AND cmc <= %(max_cmc)s
-  AND type_line ILIKE %(type_pattern)s
+  AND type_line ILIKE %(type_pattern)s             -- user % and _ escaped
   AND (prices_usd IS NULL OR prices_usd <= %(max_price)s)
-ORDER BY embedding <=> %(query_vec)s
-LIMIT %(k)s
+  AND oracle_id <> ALL(%(exclude)s::uuid[])        -- e.g. cards already in the deck
+ORDER BY ts_rank_cd(search_tsv, q.tsq, 32) DESC, edhrec_rank   -- or popularity first
+LIMIT %(k)s                                        -- 1..50
 ```
-With selective filters, HNSW can return fewer than `k` rows; set
-`SET LOCAL hnsw.iterative_scan = relaxed_order` (pgvector >= 0.8) in the search transaction.
+- **`mtg_english`, not `english`**: Postgres's English config drops stop words (all, each, you,
+  not, other), which carry the meaning in Magic. With it, `"destroy all creatures"` also
+  matched Murder ("destroy target creature"). `mtg_english` keeps English stemming
+  (creatures ~ creature) and drops no words; defined in `db/schema.sql`.
+- Name matches outrank type-line matches outrank rules-text matches (tsvector weights A/B/C).
+- Every filter is optional; filters are hard constraints. `restricted` counts as playable.
+- Invalid input (empty, too long, bad format/identity, negative limits, punctuation-only)
+  raises `SearchError` with a safe message.
+- Under 0.5 s on the full table (live test); the GIN index does the matching.
 
 ### Validator rules (Phase 2, `core/validator.py`, pure functions, no LLM)
 
@@ -311,7 +319,7 @@ CREATE TABLE inventory_items (
 │   │   ├── config.py        # pydantic-settings, reads .env
 │   │   ├── db.py            # psycopg3 pool
 │   │   ├── core/validator.py
-│   │   ├── services/        # search_cards, embeddings, llm/ (provider interface + anthropic/gemini)
+│   │   ├── services/        # search_cards, deck_validation, llm/ (Claude on the user's key)
 │   │   └── api/             # deck routes
 │   └── tests/               # pytest; fixtures are tiny curated JSON, never bulk dumps
 ├── scripts/ingest_scryfall.py
@@ -336,14 +344,13 @@ CREATE TABLE inventory_items (
 ## Local dev
 
 ```bash
-cp .env.example .env          # fill in keys
-docker compose up -d          # Postgres + pgvector on localhost:5433, schema auto-applied
+cp .env.example .env          # only DATABASE_URL is needed; no API keys
+docker compose up -d          # Postgres 17 on localhost:5433, schema auto-applied
 docker compose down -v        # wipe the DB volume (schema reapplies on next up)
 
 uv sync --project backend                                        # install Python deps
-uv run --project backend python scripts/ingest_scryfall.py       # full delta sync + embeddings
-uv run --project backend python scripts/ingest_scryfall.py --skip-embed        # no Gemini calls
-uv run --project backend python scripts/ingest_scryfall.py --embed-only --max-embed 500
+uv run --project backend python scripts/ingest_scryfall.py       # delta sync + price pass
+uv run --project backend python scripts/ingest_scryfall.py --force --skip-prices  # cards only
 
 uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
 #   -> http://localhost:8010 is a throwaway card browser (dev tool, replaced by frontend/ in Phase 5)
@@ -361,18 +368,24 @@ Test suites (`backend/tests/`):
 | `test_scryfall_mapping.py` | field mapping, hashing, skip rules | nothing |
 | `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
 | `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
-| `test_embeddings.py` | Gemini batching, normalization, retry and backoff (fake client) | nothing |
-| `test_ingest_db.py` | upsert, pruning, price pass, embedding backlog | test DB |
+| `test_ingest_db.py` | upsert, errata detection, pruning, price pass | test DB |
 | `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP | test DB |
 | `test_deck_validation_db.py` | name lookup SQL, parse -> resolve -> validate | test DB |
+| `test_search.py` | query syntax, all vs target, name weighting, every filter, bad input | test DB |
 | `test_api.py` | every `/api/cards` filter, sort, page, 422, injection, `/health`, `/` | test DB |
-| `test_live_data.py` | our assumptions hold on real Scryfall data (meld, basics, names) | `--live` |
+| `test_live_data.py` | real Scryfall data: meld, basics, names, search finds the staples | `--live` |
 
 A `--live` failure after an ingest usually means Scryfall's data changed shape (as the
 `prepare` layout did); fix the code, then add a hand-built unit test for the new case.
 
-`scripts/` puts `backend/` on `sys.path` itself: on macOS the `.venv` can get the hidden file
-flag and Python 3.13+ silently skips hidden `.pth` files, which breaks uv's editable install.
+**iCloud Drive and `.venv`.** This repo lives under `~/Documents`, which iCloud syncs. iCloud
+marks files in `.venv` hidden and "dataless" and leaves `"name 2.py"` duplicates behind; Python
+3.13+ skips hidden `.pth` files (breaking uv's editable install) and a leftover duplicate folder
+imports as an empty package (it broke Starlette's test client on 2026-12-15). Fix in place:
+the real environment is `backend/.venv.nosync` (iCloud skips `*.nosync`) and `backend/.venv`
+is a symlink to it, so every `uv` command works unchanged. To rebuild:
+`cd backend && rm -rf .venv .venv.nosync && UV_PROJECT_ENVIRONMENT=.venv.nosync uv sync && ln -s .venv.nosync .venv`.
+`scripts/` also puts `backend/` on `sys.path` itself, as a second line of defense.
 
 Test fixtures live in `backend/tests/scryfall_samples.py` as Python dicts (not JSON). Escape
 Scryfall's em dashes in type lines are built from `DASH = chr(0x2014)` (ruff format rewrote

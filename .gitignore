@@ -44,7 +44,8 @@ pgdata/
 # ---------------------------------------------------------------
 __pycache__/
 *.py[cod]
-.venv/
+.venv
+*.nosync
 venv/
 .pytest_cache/
 .ruff_cache/

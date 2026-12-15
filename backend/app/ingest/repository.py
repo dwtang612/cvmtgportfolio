@@ -1,4 +1,4 @@
-"""Database side of ingestion: card upserts, embedding backlog, sync_runs bookkeeping."""
+"""Database side of ingestion: card upserts, pruning, prices, sync_runs bookkeeping."""
 
 from __future__ import annotations
 
@@ -9,12 +9,11 @@ from decimal import Decimal
 
 import psycopg
 
-from app.ingest.scryfall_mapping import CardRow, embedding_text, row_to_db_params
+from app.ingest.scryfall_mapping import CardRow, row_to_db_params
 
 # prices_usd is only seeded on INSERT (representative printing); after that the cheapest-printing
 # pass (apply_cheapest_prices) owns it, so the two writers never fight over the column.
 # On conflict: always refresh volatile fields (legality, rank, images).
-# Only when the embedding text changed do we null the vector so it gets re-embedded.
 # The WHERE clause skips no-op updates so unchanged rows are not rewritten daily.
 UPSERT_SQL = """
 INSERT INTO cards (
@@ -50,13 +49,7 @@ ON CONFLICT (oracle_id) DO UPDATE SET
     edhrec_rank = EXCLUDED.edhrec_rank,
     image_uris = EXCLUDED.image_uris,
     scryfall_uri = EXCLUDED.scryfall_uri,
-    content_hash = EXCLUDED.content_hash,
-    embedding = CASE WHEN cards.content_hash = EXCLUDED.content_hash
-                     THEN cards.embedding END,
-    embedding_model = CASE WHEN cards.content_hash = EXCLUDED.content_hash
-                           THEN cards.embedding_model END,
-    embedded_at = CASE WHEN cards.content_hash = EXCLUDED.content_hash
-                       THEN cards.embedded_at END
+    content_hash = EXCLUDED.content_hash
 WHERE (
     cards.name, cards.face_names, cards.layout, cards.mana_cost, cards.cmc,
     cards.type_line, cards.oracle_text, cards.card_faces, cards.colors,
@@ -78,17 +71,10 @@ WHERE (
 @dataclass(slots=True)
 class UpsertStats:
     inserted: int = 0
-    text_changed: int = 0  # existing card whose embedding text changed
-    other_changed: int = 0  # prices / legality / images etc. (no re-embed)
+    text_changed: int = 0  # existing card whose rules text changed (errata)
+    other_changed: int = 0  # legality / rank / images etc.
     unchanged: int = 0
     removed: int = 0  # no longer in the Scryfall file (or now filtered out)
-
-
-@dataclass(frozen=True, slots=True)
-class PendingEmbedding:
-    oracle_id: str
-    content_hash: str
-    text: str
 
 
 def load_existing_hashes(conn: psycopg.Connection) -> dict[str, str]:
@@ -165,57 +151,6 @@ def apply_cheapest_prices(conn: psycopg.Connection, prices: dict[str, Decimal]) 
         return cur.rowcount
 
 
-def fetch_pending_embeddings(conn: psycopg.Connection, limit: int) -> list[PendingEmbedding]:
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT oracle_id::text, content_hash, name, mana_cost, type_line, oracle_text
-            FROM cards
-            WHERE embedding IS NULL
-            ORDER BY edhrec_rank NULLS LAST, oracle_id
-            LIMIT %s
-            """,
-            (limit,),
-        )
-        return [
-            PendingEmbedding(oid, h, embedding_text(name, mana, type_line, text))
-            for oid, h, name, mana, type_line, text in cur.fetchall()
-        ]
-
-
-def count_pending_embeddings(conn: psycopg.Connection) -> int:
-    with conn.cursor() as cur:
-        cur.execute("SELECT count(*) FROM cards WHERE embedding IS NULL")
-        return cur.fetchone()[0]
-
-
-def write_embeddings(
-    conn: psycopg.Connection,
-    items: Sequence[PendingEmbedding],
-    vectors: Sequence[Sequence[float]],
-    model: str,
-) -> int:
-    """Store vectors. The content_hash guard drops a vector if the card changed meanwhile."""
-    params = [
-        (_vector_literal(vec), model, item.oracle_id, item.content_hash)
-        for item, vec in zip(items, vectors, strict=True)
-    ]
-    with conn.transaction(), conn.cursor() as cur:
-        cur.executemany(
-            """
-            UPDATE cards
-            SET embedding = %s::vector, embedding_model = %s, embedded_at = now()
-            WHERE oracle_id = %s AND content_hash = %s
-            """,
-            params,
-        )
-        return cur.rowcount
-
-
-def _vector_literal(vec: Sequence[float]) -> str:
-    return "[" + ",".join(f"{x:.8g}" for x in vec) + "]"
-
-
 # ---------------------------------------------------------------- sync_runs
 
 
@@ -242,7 +177,6 @@ def finish_run(
     cards_seen: int = 0,
     cards_inserted: int = 0,
     cards_updated: int = 0,
-    cards_embedded: int = 0,
     cards_removed: int = 0,
     error: str | None = None,
 ) -> None:
@@ -250,7 +184,7 @@ def finish_run(
         cur.execute(
             """
             UPDATE sync_runs SET finished_at = now(), status = %s, cards_seen = %s,
-                cards_inserted = %s, cards_updated = %s, cards_embedded = %s,
+                cards_inserted = %s, cards_updated = %s,
                 cards_removed = %s, error = %s
             WHERE id = %s
             """,
@@ -259,7 +193,6 @@ def finish_run(
                 cards_seen,
                 cards_inserted,
                 cards_updated,
-                cards_embedded,
                 cards_removed,
                 error,
                 run_id,

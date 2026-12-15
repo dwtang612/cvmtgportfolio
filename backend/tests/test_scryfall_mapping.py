@@ -6,7 +6,6 @@ from app.ingest.scryfall_mapping import (
     printing_price,
     row_to_db_params,
 )
-from app.services.embeddings import l2_normalize
 from tests.scryfall_samples import DASH, DELVER, FIRE_ICE, REVERSIBLE, SOL_RING, TOKEN, sample
 
 
@@ -90,17 +89,11 @@ def test_hash_changes_on_errata():
     assert errata.content_hash != map_card(SOL_RING).content_hash
 
 
-def test_hash_is_sha256_of_embedding_text():
+def test_hash_is_sha256_of_rules_text():
     row = map_card(SOL_RING)
-    assert row.embedding_text() == "Sol Ring | {1} | Artifact | {T}: Add {C}{C}."
-    assert row.content_hash == content_hash(row.embedding_text())
+    assert row.rules_text() == "Sol Ring | {1} | Artifact | {T}: Add {C}{C}."
+    assert row.content_hash == content_hash(row.rules_text())
     assert len(row.content_hash) == 64
-
-
-def test_l2_normalize():
-    v = l2_normalize([3.0, 4.0])
-    assert v == [0.6, 0.8]
-    assert l2_normalize([0.0, 0.0]) == [0.0, 0.0]
 
 
 def test_token_roles_and_helper_objects_are_skipped():

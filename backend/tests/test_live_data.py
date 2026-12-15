@@ -15,6 +15,7 @@ from app.core.validator import name_key
 from app.ingest.scryfall_mapping import SKIPPED_LAYOUTS
 from app.main import app
 from app.services.deck_validation import check_decklist, lookup_cards
+from app.services.search import SearchFilters, search_cards
 
 pytestmark = pytest.mark.live
 
@@ -150,3 +151,57 @@ def test_api_reports_the_live_card_count(live_conn, monkeypatch):
     db.close_pool()
     assert stats["cards"] == live_conn.execute("SELECT count(*) FROM cards").fetchone()[0]
     assert sol["cards"][0]["name"] == "Sol Ring"
+
+
+# --- card search (full-text, no key needed) -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "identity", "any_of"),
+    [
+        (
+            '"destroy all creatures"',
+            "W",
+            {"Wrath of God", "Day of Judgment", "Austere Command", "Hallowed Burial"},
+        ),
+        ('"counter target spell"', "U", {"Counterspell", "Cancel", "Dissolve", "Negate"}),
+        (
+            '"search your library for a basic land"',
+            "G",
+            {"Rampant Growth", "Cultivate", "Kodama's Reach", "Farseek", "Nature's Lore"},
+        ),
+        ("draw cards", "U", {"Brainstorm", "Divination", "Rhystic Study", "Preordain"}),
+    ],
+)
+def test_search_finds_the_obvious_cards(live_conn, query, identity, any_of):
+    filters = SearchFilters(format="commander", identity=identity)
+    found = {h.name for h in search_cards(live_conn, query, filters, k=15, sort="popularity")}
+    assert found & any_of, f"{query!r} returned {sorted(found)}"
+
+
+def test_all_and_target_are_different_searches(live_conn):
+    """The reason for the mtg_english config: stop-word removal would merge these."""
+    wipes = {h.name for h in search_cards(live_conn, '"destroy all creatures"', k=50)}
+    spot = {h.name for h in search_cards(live_conn, '"destroy target creature"', k=50)}
+    assert "Wrath of God" in wipes and "Wrath of God" not in spot
+    assert "Murder" in spot and "Murder" not in wipes
+
+
+def test_search_results_obey_every_filter(live_conn):
+    filters = SearchFilters(format="commander", identity="BG", max_cmc=3, max_price=1)
+    hits = search_cards(live_conn, "graveyard creature", filters, k=30)
+    assert len(hits) == 30
+    cards = {c.name: c for c in lookup_cards(live_conn, [h.name for h in hits])}
+    for hit in hits:
+        assert set(hit.color_identity) <= {"B", "G"}, hit.name
+        assert hit.cmc <= 3, hit.name
+        assert hit.price_usd is None or hit.price_usd <= 1, hit.name
+        assert cards[hit.name].is_legal_in("commander"), hit.name
+
+
+def test_search_is_fast_on_the_full_table(live_conn):
+    import time
+
+    start = time.perf_counter()
+    search_cards(live_conn, "draw OR destroy OR counter", SearchFilters(format="commander"), k=50)
+    assert time.perf_counter() - start < 0.5
