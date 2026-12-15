@@ -83,6 +83,8 @@ class CardInfo:
     color_identity: frozenset[str]
     legalities: Mapping[str, str] = field(hash=False)  # a dict cannot be hashed
     edhrec_rank: int | None = None
+    mana_cost: str = ""  # for deck stats and AI context; validation ignores both
+    cmc: float = 0.0
 
     def legality(self, fmt: str) -> str:
         return self.legalities.get(fmt, "not_legal")

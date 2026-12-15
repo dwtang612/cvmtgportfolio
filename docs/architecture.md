@@ -25,6 +25,11 @@ that retired design; nothing in it reflects the current system.
     search checks on all 35,056 cards; 186 tests + 20 live, 2026-12-15
 - [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own Anthropic key
   (bring-your-own-key), with the launch checklist below built in, not bolted on
+  - [x] 3a: key handling (`services/llm/client.py`), rate limits and HTTPS rule
+    (`api/limits.py`), free `POST /deck/validate`, `POST /deck/analyze` audit with cache;
+    `ANTHROPIC_API_KEY` removed from config. 232 tests + 20 live, 2026-12-15. Not yet run
+    against the real Anthropic API (needs a key; every Claude call in tests is faked at HTTP)
+  - [ ] 3b: `POST /deck/suggest` agent (`search_cards` tool loop, deckbuilding tier)
 - [ ] Phase 4: accounts + inventory (hosted auth, `printings` and `inventory_items` tables,
   inventory API, CSV/Excel import); see "Accounts and inventory" below. Needs no AI key, so it
   is part of the free tier every user gets
@@ -59,18 +64,28 @@ that retired design; nothing in it reflects the current system.
 like passwords.
 
 - [ ] **Never stored**: no DB column, cache, session, analytics, or background job ever receives
-  a user key. It lives in a local variable for the duration of one request.
-- [ ] **Never logged**: scrub `X-Provider-Key` from access logs, error responses, exception
+  a user key. It lives in a local variable for the duration of one request. *Done for
+  `/deck/analyze`: the key goes header -> `read_provider_key` -> `make_client` and nowhere
+  else; the audit cache holds results only. Recheck when 3b adds `/deck/suggest`.*
+- [x] **Never logged**: scrub `X-Provider-Key` from access logs, error responses, exception
   traces, and error-reporting payloads. A test sends a request with a sentinel key, forces
   success and failure paths, and asserts the sentinel appears in no captured log output.
-- [ ] **No server-side LLM key fallback**: a request without a user key gets `401`, never a
-  silent fallback to a key of ours. Phase 3 removes `ANTHROPIC_API_KEY` from `config.py` and
+  *Proof: `test_sentinel_key_never_reaches_logs` (every logger at DEBUG, SDK included); 422s
+  never echo request input (`invalid_request` handler); SDK errors are re-raised `from None`.*
+- [x] **No server-side LLM key fallback**: a request without a user key gets `401`, never a
+  silent fallback to a key of ours. `ANTHROPIC_API_KEY` is gone from `config.py` and
   `.env.example`; local development uses BYOK like everyone else. The model settings stay
-  (they choose a model, not whose key pays).
+  (they choose a model, not whose key pays). *Proof: `test_no_server_key_fallback`, and
+  `test_request_goes_to_anthropic_with_the_users_key_only` (an `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_BASE_URL` in our environment is never used; the API host is pinned).*
 - [ ] **HTTPS only**: the deployed API rejects plain HTTP; no endpoint accepts a key otherwise.
-- [ ] **Clear failures**: a rejected or out-of-credit key returns a plain message naming the
+  *Code done: `REQUIRE_HTTPS=true` makes AI routes refuse plain HTTP before reading the key
+  (`test_https_required_when_configured`). Left: set it in production and run uvicorn with
+  `--proxy-headers` behind the host's TLS proxy.*
+- [x] **Clear failures**: a rejected or out-of-credit key returns a plain message naming the
   provider ("your Anthropic key was rejected"), never echoing the key or the provider's raw
-  error body.
+  error body. *Proof: `test_claude_failures_are_plain_and_safe` (401, 403, credit, 429 with
+  Retry-After, 404, 5xx, 529, refusal, unreadable or cut-off answer, network failure).*
 - [ ] **Stated on the page**: the UI says the key is sent to our server per request, used once,
   and never stored, and that statement is kept true.
 
@@ -79,16 +94,23 @@ like passwords.
 - [ ] **Request size limits**: reject decklists over 250 lines and goal text over 500 characters
   before any LLM call; cap the agent's `search_cards` tool loop at a fixed number of iterations
   and `max_tokens` per request, so one request has a bounded cost on the user's key.
+  *Done for decklists (250 lines, 20,000 characters) and the audit (`max_tokens` 16,000);
+  goal text and the tool-loop cap come with 3b.*
 - [ ] **Cheap paths first**: parse and validate the deck before calling any model, so malformed
   input never costs anything; cache audits by deck hash so repeat requests are free.
+  *Done for `/deck/analyze` (`test_invalid_deck_is_422_without_a_call`,
+  `test_repeat_audit_is_served_from_cache`); 3b must reuse it.*
 
 **Limits that protect our server.**
 
-- [ ] **Per-client rate limit** on public endpoints (search, validation, AI routes), by client
+- [x] **Per-client rate limit** on public endpoints (search, validation, AI routes), by client
   IP, returning `429` with `Retry-After`. Search costs only DB time now, so the limit guards
   the server, not a bill. In-memory counters are fine while the backend is a single instance;
   use a shared store (e.g. Redis) before scaling out. Behind a proxy, read the client IP from
-  the host's trusted forwarding header, never a client-supplied one.
+  the host's trusted forwarding header, never a client-supplied one. *Proof: `api/limits.py`
+  (AI 10/min, free 120/min per IP, env-configurable; `TRUSTED_CLIENT_IP_HEADER` names the
+  proxy's header, X-Forwarded-For is never trusted by default); `test_limits.py` and the
+  rate-limit tests in `test_deck_api.py`. Any new public route must add a limit dependency.*
 
 **Account data (Phase 4).**
 
@@ -136,6 +158,35 @@ Request flow for `/deck/suggest`:
    final forced tool call / schema, not by asking nicely).
 5. Every `add` re-resolved against the DB and run through the validator (legality, color identity,
    singleton, budget). Invalid suggestions are dropped and reported, never silently "fixed".
+
+## Deck API (Phase 3, `api/deck.py`)
+
+| Route | Key | Rate bucket | Does |
+|---|---|---|---|
+| `POST /deck/validate` | none | free | parse, resolve, validate; returns cards, issues, parse errors, stats |
+| `POST /deck/analyze` | `X-Provider-Key` | ai | the above, then a Claude audit (simple tier), cached |
+| `GET /api/cards` | none | free | dev card browser listing (replaced in Phase 5) |
+
+Body for both deck routes: `{"decklist": "...", "format": "commander"}` (max 250 lines,
+20,000 characters). An AI route runs cheapest first: HTTPS check, rate limit, size limits,
+key present and well-formed, deck valid (DB only), audit cache, then Claude. Anything that
+fails before Claude costs the user nothing.
+
+The audit (`services/llm/audit.py`): counted stats (lands, curve, average mana value,
+identity) come from our data; Claude gives judgment only (summary, game plan, strengths,
+weaknesses, cards per role, upgrade priorities) as structured JSON (`output_config.format`),
+validated with Pydantic. Card names in its answer that are not in the deck are dropped and
+returned in `dropped_card_names`. The cache key is a hash of the deck's
+(section, oracle_id, quantity) rows plus format, model and `PROMPT_VERSION` (bump it when
+the prompt or schema changes); in memory, LRU 512, 24 hours.
+
+Errors: Claude failures become `ClaudeFailure` with a fixed message (401 key rejected, 402
+out of credit, 403 model not allowed, 429 Anthropic rate limit with `Retry-After`, 422
+refusal, 502 unusable answer, 503/504 Anthropic unreachable or down). Request validation
+422s list the field and reason but never repeat the input.
+
+Note: Anthropic SDK 2.x sends the key as `Authorization`, not `x-api-key`; the tests check
+for exactly one credential header, holding the user's key.
 
 ## Database (`db/schema.sql`)
 
@@ -379,6 +430,9 @@ Test suites (`backend/tests/`):
 |---|---|---|
 | `test_scryfall_mapping.py` | field mapping, hashing, skip rules | nothing |
 | `test_config.py` | Claude model tiers: defaults and per-tier env overrides | nothing |
+| `test_audit.py` | audit stats, deck hash, card-name cleaning, cache LRU and expiry | nothing |
+| `test_limits.py` | rate-limit windows, buckets, memory sweep | nothing |
+| `test_deck_api.py` | `/deck/validate`, `/deck/analyze` with Anthropic faked at HTTP: key rules, no fallback, sentinel never logged, every failure mapping, limits, HTTPS | test DB |
 | `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
 | `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
 | `test_ingest_db.py` | upsert, errata detection, pruning, price pass | test DB |

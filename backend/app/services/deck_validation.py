@@ -29,7 +29,8 @@ from app.core.validator import (
 # the lower(name) index; face names are a scan of ~35k short arrays, a few milliseconds.
 LOOKUP_SQL = """
     SELECT oracle_id::text, name, face_names, layout, type_line,
-           coalesce(oracle_text, '') AS oracle_text, color_identity, legalities, edhrec_rank
+           coalesce(oracle_text, '') AS oracle_text, color_identity, legalities, edhrec_rank,
+           coalesce(mana_cost, '') AS mana_cost, cmc
     FROM cards
     WHERE lower(name) = ANY(%(keys)s)
        OR EXISTS (SELECT 1 FROM unnest(face_names) AS f WHERE lower(f) = ANY(%(keys)s))
@@ -65,6 +66,8 @@ def lookup_cards(conn: psycopg.Connection, names: Iterable[str]) -> list[CardInf
             color_identity=frozenset(r["color_identity"]),
             legalities=r["legalities"] or {},
             edhrec_rank=r["edhrec_rank"],
+            mana_cost=r["mana_cost"],
+            cmc=float(r["cmc"] or 0),
         )
         for r in rows
     ]

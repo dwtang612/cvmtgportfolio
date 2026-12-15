@@ -19,19 +19,39 @@ DEFAULT_DECKBUILDING_MODEL = "claude-opus-5-5"
 DEFAULT_SIMPLE_MODEL = "claude-sonnet-5-5"
 
 
+# There is deliberately no Anthropic key setting: every AI request uses the caller's own key
+# (X-Provider-Key header), and a request without one gets 401, never a key of ours.
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     database_url: str | None
-    anthropic_api_key: str | None
     claude_deckbuilding_model: str
     claude_simple_model: str
+    # Requests per client IP per minute. AI routes spend the user's money and our CPU; the
+    # free routes (search, validation, browsing) cost only DB time.
+    ai_rate_limit_per_minute: int
+    free_rate_limit_per_minute: int
+    # Header the hosting proxy sets to the real client IP (e.g. "fly-client-ip"). Unset means
+    # use the TCP peer address. Never trust a header the client could set itself.
+    trusted_client_ip_header: str | None
+    # Reject AI requests that did not arrive over HTTPS (on in production; off for localhost).
+    require_https: bool
+
+
+def _int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    return int(value) if value else default
 
 
 def get_settings() -> Settings:
     return Settings(
         database_url=os.getenv("DATABASE_URL"),
-        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY"),
         claude_deckbuilding_model=os.getenv("CLAUDE_DECKBUILDING_MODEL")
         or DEFAULT_DECKBUILDING_MODEL,
         claude_simple_model=os.getenv("CLAUDE_SIMPLE_MODEL") or DEFAULT_SIMPLE_MODEL,
+        ai_rate_limit_per_minute=_int("AI_RATE_LIMIT_PER_MINUTE", 10),
+        free_rate_limit_per_minute=_int("FREE_RATE_LIMIT_PER_MINUTE", 120),
+        trusted_client_ip_header=(os.getenv("TRUSTED_CLIENT_IP_HEADER") or "").lower() or None,
+        require_https=os.getenv("REQUIRE_HTTPS", "").lower() in {"1", "true", "yes"},
     )
