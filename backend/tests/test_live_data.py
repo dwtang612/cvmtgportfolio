@@ -62,6 +62,44 @@ def test_cheapest_printing_prices(live_conn):
     assert 0 < price < 5
 
 
+# --- printings (Phase 4) -----------------------------------------------------------------
+
+
+def test_printings_cover_the_real_paper_cards(live_conn):
+    total, cards, langs = live_conn.execute(
+        "SELECT count(*), count(DISTINCT oracle_id), array_agg(DISTINCT lang) FROM printings"
+    ).fetchone()
+    assert total > 90_000  # 101,251 on 2026-12-15
+    assert cards > 30_000
+    assert "en" in langs
+
+
+def test_sol_ring_has_many_printings_and_the_card_price_is_the_cheapest(live_conn):
+    count, cheapest = live_conn.execute(
+        """
+        SELECT count(*), min(least(usd, usd_foil, usd_etched))
+        FROM printings p JOIN cards c USING (oracle_id) WHERE c.name = 'Sol Ring'
+        """
+    ).fetchone()
+    assert count > 50
+    card_price = live_conn.execute(
+        "SELECT prices_usd FROM cards WHERE name = 'Sol Ring'"
+    ).fetchone()[0]
+    assert card_price == cheapest
+
+
+def test_set_code_and_collector_number_name_one_printing(live_conn):
+    dupes = live_conn.execute(
+        "SELECT count(*) FROM (SELECT 1 FROM printings"
+        " GROUP BY set_code, collector_number HAVING count(*) > 1) d"
+    ).fetchone()[0]
+    assert dupes == 0  # also enforced by a unique index; this states the data assumption
+    codes = live_conn.execute(
+        "SELECT count(*) FROM printings WHERE set_code <> lower(set_code)"
+    ).fetchone()[0]
+    assert codes == 0
+
+
 # --- validator assumptions -------------------------------------------------------------
 
 
