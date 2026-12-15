@@ -134,3 +134,21 @@ def sample(card: dict, **overrides) -> dict:
     out = deepcopy(card)
     out.update(overrides)
     return out
+
+
+_printing_ids = iter(range(1, 10_000))
+
+
+def printing(card: dict, set_code: str, number: str, **overrides) -> dict:
+    """A default_cards object: one printing of `card`, with its own Scryfall id."""
+    defaults = {
+        "id": f"00000000-0000-4000-a000-{next(_printing_ids):012d}",
+        "set": set_code,
+        "set_name": set_code.upper() + " Set",
+        "collector_number": number,
+        "lang": "en",
+        "released_at": "2021-04-23",
+        "rarity": "uncommon",
+        "finishes": ["nonfoil", "foil"],
+    }
+    return sample(card, **{**defaults, **overrides})

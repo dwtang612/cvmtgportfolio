@@ -5,9 +5,19 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 
+import pytest
+
 from app.ingest import repository as repo
 from app.ingest.scryfall_mapping import map_card
-from tests.scryfall_samples import DELVER, FIRE_ICE, REVERSIBLE, SOL_RING, TOKEN, sample
+from tests.scryfall_samples import (
+    DELVER,
+    FIRE_ICE,
+    REVERSIBLE,
+    SOL_RING,
+    TOKEN,
+    printing,
+    sample,
+)
 
 
 def _write_bulk(tmp_path, cards):
@@ -146,19 +156,19 @@ def test_price_pass_uses_cheapest_real_printing(conn, tmp_path, ingest_script):
     path = tmp_path / "default_cards.json"
     path.write_text(json.dumps(printings))
     # Only Sol Ring changes: Delver was already seeded at its $2.10 foil price.
-    assert ingest_script.ingest_prices(conn, path) == 1
+    assert ingest_script.ingest_printings(conn, path).prices_changed == 1
     prices = dict(conn.execute("SELECT name, prices_usd FROM cards").fetchall())
     assert prices["Sol Ring"] == Decimal("0.89")
     assert prices["Delver of Secrets // Insectile Aberration"] == Decimal("2.10")
     # Re-running with the same prices writes nothing.
-    assert ingest_script.ingest_prices(conn, path) == 0
+    assert ingest_script.ingest_printings(conn, path).prices_changed == 0
 
 
 def test_oracle_upsert_does_not_overwrite_cheapest_price(conn, tmp_path, ingest_script):
     ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING]))
     path = tmp_path / "default_cards.json"
     path.write_text(json.dumps([_printing(SOL_RING, "cmm", usd="0.89")]))
-    ingest_script.ingest_prices(conn, path)
+    ingest_script.ingest_printings(conn, path)
     # Next day's oracle file still carries the pricier representative printing.
     stats = ingest_script.ingest_file(
         conn, _write_bulk(tmp_path, [sample(SOL_RING, prices={"usd": "9.99"})])
@@ -166,3 +176,105 @@ def test_oracle_upsert_does_not_overwrite_cheapest_price(conn, tmp_path, ingest_
     assert stats.unchanged == 1
     price = conn.execute("SELECT prices_usd FROM cards").fetchone()[0]
     assert price == Decimal("0.89")
+
+
+# --- printings (Phase 4) ------------------------------------------------------------------
+
+
+def _printings_file(tmp_path, printings):
+    path = tmp_path / "default_cards.json"
+    path.write_text(json.dumps(printings))
+    return path
+
+
+def _stored(conn):
+    return {
+        (r[0], r[1]): r[2:]
+        for r in conn.execute(
+            "SELECT set_code, collector_number, usd, usd_foil, lang FROM printings"
+        ).fetchall()
+    }
+
+
+def test_printings_are_stored_for_known_cards_only(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING, DELVER]))
+    path = _printings_file(
+        tmp_path,
+        [
+            printing(SOL_RING, "C21", "263", prices={"usd": "1.49", "usd_foil": "4.00"}),
+            printing(SOL_RING, "cmm", "400", prices={"usd": "0.89"}),
+            printing(DELVER, "isd", "51", lang="ja", prices={"usd_foil": "2.10"}),
+            printing(SOL_RING, "sld", "9", digital=True),  # skipped, like the price pass
+            printing(FIRE_ICE, "apc", "128"),  # card not ingested: counted, skipped
+        ],
+    )
+    result = ingest_script.ingest_printings(conn, path)
+    assert result.printings == repo.PrintingStats(seen=4, inserted=3, unknown_card=1)
+    assert _stored(conn) == {
+        ("c21", "263"): (Decimal("1.49"), Decimal("4.00"), "en"),
+        ("cmm", "400"): (Decimal("0.89"), None, "en"),
+        ("isd", "51"): (None, Decimal("2.10"), "ja"),
+    }
+
+
+def test_printings_resync_writes_only_what_changed(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING]))
+    c21 = printing(SOL_RING, "c21", "263", prices={"usd": "1.49"})
+    cmm = printing(SOL_RING, "cmm", "400", prices={"usd": "0.89"})
+    ingest_script.ingest_printings(conn, _printings_file(tmp_path, [c21, cmm]))
+
+    again = ingest_script.ingest_printings(conn, _printings_file(tmp_path, [c21, cmm]))
+    assert again.printings == repo.PrintingStats(seen=2, unchanged=2)
+
+    cheaper = sample(cmm, prices={"usd": "0.75"})
+    moved = ingest_script.ingest_printings(conn, _printings_file(tmp_path, [c21, cheaper]))
+    assert moved.printings == repo.PrintingStats(seen=2, changed=1, unchanged=1)
+    assert _stored(conn)[("cmm", "400")][0] == Decimal("0.75")
+    assert conn.execute("SELECT prices_usd FROM cards").fetchone()[0] == Decimal("0.75")
+
+
+def test_printings_gone_from_the_file_are_pruned_with_a_guard(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING]))
+    many = [printing(SOL_RING, "sld", str(n)) for n in range(1, 21)]
+    ingest_script.ingest_printings(conn, _printings_file(tmp_path, many))
+
+    nineteen = ingest_script.ingest_printings(conn, _printings_file(tmp_path, many[:19]))
+    assert nineteen.printings.removed == 1  # 19 of 20 is above the 90% guard
+
+    with pytest.raises(repo.PruneRefused):  # a truncated file never wipes the table
+        ingest_script.ingest_printings(conn, _printings_file(tmp_path, many[:5]))
+    assert conn.execute("SELECT count(*) FROM printings").fetchone()[0] == 19
+
+
+def test_a_renumbered_printing_replaces_the_old_row(conn, tmp_path, ingest_script):
+    """Same set code and number, new Scryfall id: prune-then-insert avoids a key clash."""
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING]))
+    old = printing(SOL_RING, "c21", "263")
+    ingest_script.ingest_printings(conn, _printings_file(tmp_path, [old]))
+    new = printing(SOL_RING, "c21", "263")  # fresh id from the builder
+    result = ingest_script.ingest_printings(conn, _printings_file(tmp_path, [new]))
+    assert (result.printings.removed, result.printings.inserted) == (1, 1)
+    stored = conn.execute("SELECT scryfall_id::text FROM printings").fetchall()
+    assert stored == [(new["id"],)]
+
+
+def test_duplicate_printings_in_the_file_are_dropped(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING]))
+    first = printing(SOL_RING, "c21", "263")
+    same_code = printing(SOL_RING, "c21", "263")
+    result = ingest_script.ingest_printings(
+        conn, _printings_file(tmp_path, [first, first, same_code])
+    )
+    assert result.printings.seen == 1 and result.printings.inserted == 1
+
+
+def test_pruning_a_card_removes_its_printings(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING, DELVER]))
+    ingest_script.ingest_printings(
+        conn,
+        _printings_file(
+            tmp_path, [printing(SOL_RING, "c21", "263"), printing(DELVER, "isd", "51")]
+        ),
+    )
+    repo.prune_missing(conn, {SOL_RING["oracle_id"]}, min_ratio=0)
+    assert set(_stored(conn)) == {("c21", "263")}

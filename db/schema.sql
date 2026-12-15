@@ -116,4 +116,32 @@ CREATE TABLE IF NOT EXISTS sync_runs (
 
 -- Columns added after first release (CREATE TABLE IF NOT EXISTS will not add them).
 ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS cards_removed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS printings_seen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS printings_removed INTEGER NOT NULL DEFAULT 0;
+
+-- One row per real paper printing (Phase 4), from default_cards by the price pass, with the
+-- same skip rules (no digital, oversized, gold-bordered or non-game printings). `cards` stays
+-- one row per Oracle card; decks and search use oracle_id, inventory uses scryfall_id.
+CREATE TABLE IF NOT EXISTS printings (
+    scryfall_id      UUID PRIMARY KEY,
+    -- CASCADE: a pruned card takes its printings along. inventory_items (Phase 4c) will
+    -- reference printings with RESTRICT, so pruning can never silently delete a collection.
+    oracle_id        UUID        NOT NULL REFERENCES cards (oracle_id) ON DELETE CASCADE,
+    set_code         TEXT        NOT NULL,          -- lowercase as Scryfall ("c21"); shown "C21"
+    set_name         TEXT        NOT NULL,
+    collector_number TEXT        NOT NULL,          -- text: "263", "12a", "★"
+    lang             TEXT        NOT NULL,          -- "en"; a few cards exist only in another language
+    released_at      DATE,
+    rarity           TEXT,
+    finishes         TEXT[]      NOT NULL DEFAULT '{}', -- nonfoil, foil, etched
+    usd              NUMERIC(10,2),
+    usd_foil         NUMERIC(10,2),
+    usd_etched       NUMERIC(10,2),
+    image_uris       JSONB,                         -- same shape as cards.image_uris
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- "C21 263" names exactly one printing (unique across all 101,255 on 2026-12-15).
+CREATE UNIQUE INDEX IF NOT EXISTS printings_set_number_idx ON printings (set_code, collector_number);
+CREATE INDEX IF NOT EXISTS printings_oracle_id_idx ON printings (oracle_id);
 ALTER TABLE sync_runs DROP COLUMN IF EXISTS cards_embedded;
