@@ -49,7 +49,11 @@ that retired design; nothing in it reflects the current system.
     `GET /api/cards/{oracle_id}/printings`. Live run 2026-12-15: 101,251 printings of 33,787
     cards, (set, number) unique across all of them, whole sync 16 s, a second run wrote
     nothing; 312 tests with `--live`. Awaiting review
-  - [ ] 4b: Supabase Auth: verify the JWT on each request, `user_id` from the token only
+  - [x] 4b: Supabase Auth sign-in check (`app/auth.py`, `GET /api/me`): tokens verified
+    locally against the project's public keys, user ID from the token only. 45 new tests,
+    357 with `--live`; the real project's ES256 key parses and a forged token under its key
+    ID is rejected, 2026-12-15. Not yet seen: a genuine token from a real sign-in (comes
+    with the Phase 5 frontend, or by hand; see "Sign-in" below). Awaiting review
   - [ ] 4c: `inventory_items`, the inventory API, delete-my-account, CSV/Excel import
 - [ ] Phase 5: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
 - [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync
@@ -147,8 +151,13 @@ like passwords.
 **Account data (Phase 4).**
 
 - [ ] **User ID from the token only**: every inventory query filters on the user ID read from
-  the verified JWT, never on one supplied in the request body, query, or path.
-- [ ] **No passwords of ours**: sign-in is the auth provider's; we store no password hashes.
+  the verified JWT, never on one supplied in the request body, query, or path. *4b: signed-in
+  routes get the user only through the `current_user` dependency, which reads the verified
+  `sub` claim (`test_the_user_id_comes_only_from_the_token` sends a different ID in the
+  query and a cookie). Left: 4c's inventory queries must use it.*
+- [x] **No passwords of ours**: sign-in is the auth provider's; we store no password hashes.
+  *Supabase Auth holds them; our schema has no credential column and the backend needs no
+  Supabase secret at all (public keys only).*
 - [ ] **Delete my account**: one endpoint removes the user's inventory rows and the auth user.
 - [ ] **Backups** enabled on the hosted DB, and a privacy note on the page saying what we keep
   (email via the auth provider, inventory) and nothing else.
@@ -201,6 +210,7 @@ Request flow for `/deck/suggest`:
 | `GET /api/cards` | none | free | dev card browser listing (replaced in Phase 5) |
 | `GET /api/printings?set=C21&number=263` | none | free | one printing by its code (set case-insensitive); 404 if none |
 | `GET /api/cards/{oracle_id}/printings` | none | free | every paper printing of a card, newest first; 404 for an unknown card |
+| `GET /api/me` | Supabase sign-in (`Authorization: Bearer`) | free | the signed-in user's ID and email; 401 without a valid token, 503 if sign-in is not configured |
 
 Body for both deck routes: `{"decklist": "...", "format": "commander"}` (max 250 lines,
 20,000 characters). An AI route runs cheapest first: HTTPS check, rate limit, size limits,
@@ -324,7 +334,8 @@ Portable to Supabase/Neon: the schema is idempotent, just run it against their U
 
 Code map: `backend/app/ingest/scryfall_mapping.py` (pure mapping + hashing),
 `backend/app/ingest/repository.py` (SQL), `scripts/ingest_scryfall.py` (CLI orchestration),
-`backend/app/api/printings.py` (printing lookups).
+`backend/app/api/printings.py` (printing lookups), `backend/app/auth.py` (sign-in check),
+`backend/app/api/account.py` (signed-in routes).
 
 Data quirks seen in the live file (relevant to Phase 2):
 - Names are NOT unique: Un-set variants (Everythingamajig x6) and playtest cards share names with
@@ -407,6 +418,27 @@ Auth: a hosted provider (Supabase Auth preferred, since it sits on Postgres; Cle
 also fine). The frontend signs in and sends the provider's JWT in `Authorization: Bearer`;
 FastAPI verifies the signature on every request and takes `user_id` from the token. No
 cross-site cookies (the frontend is on GitHub Pages, the API elsewhere).
+
+**Sign-in (4b, `app/auth.py`).** Project: `https://sinirxuinwhxuceqvpbr.supabase.co`
+(organization notDennis, free plan, created 2026-12-15), set as `SUPABASE_URL`. Not a secret,
+and nothing else from Supabase is needed: the backend holds no Supabase key or password.
+
+- Tokens are checked locally with PyJWT against `<SUPABASE_URL>/auth/v1/.well-known/jwks.json`
+  (the project signs with ES256). Rules: signature by a published key whose algorithm matches
+  the token's (ES256 or RS256 only; `none`, HS256 and legacy shared-secret keys refused, so
+  the public key cannot be abused as an HMAC secret); `exp` (30 s leeway) and `iat` present;
+  `iss` = `<SUPABASE_URL>/auth/v1`; `aud` and `role` = `authenticated`; `sub` a UUID; not
+  `is_anonymous`. Tokens over 8,000 characters are refused unread.
+- Keys are cached 10 minutes (Supabase's guidance). An unknown key ID refetches at most
+  every 30 s, so a rotated key works on first use and random key IDs cannot make us flood
+  Supabase. If Supabase is unreachable we keep the last keys; with none, 503.
+- Signed-in routes run: HTTPS rule, per-IP rate limit, then the token check, and take the
+  user only from the `current_user` dependency (`CurrentUser`). Failures are 401 with
+  `WWW-Authenticate: Bearer` and one fixed message, or 503; the token is never logged,
+  stored, or echoed.
+- Supabase's Data API (its auto-generated REST access to tables) is **off** for this project,
+  and RLS is on for new tables: FastAPI is the only way to the data, and the publishable
+  key the frontend will carry opens nothing.
 
 Inventory is per printing, so it needs a `printings` table next to `cards` (which stays one
 row per Oracle card). Built in 4a; `db/schema.sql` has the full definition: `scryfall_id` PK,
@@ -539,7 +571,7 @@ errors never echo input; a test drives every tool through an in-process MCP clie
 ## Local dev
 
 ```bash
-cp .env.example .env          # only DATABASE_URL is needed; no API keys
+cp .env.example .env          # DATABASE_URL, plus SUPABASE_URL for sign-in; no API keys
 docker compose up -d          # Postgres 17 on localhost:5433, schema auto-applied
 docker compose down -v        # wipe the DB volume (schema reapplies on next up)
 
@@ -573,6 +605,8 @@ Test suites (`backend/tests/`):
 | `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
 | `test_ingest_db.py` | upsert, errata detection, pruning, price pass, printings sync (resync, prune guard, renumbering, cascade) | test DB |
 | `test_printings_api.py` | `/api/printings` lookup, a card's printings, 404s, 422s, rate limit | test DB |
+| `test_auth.py` | every token rule, forged and tampered tokens, `alg: none`, HS256 key confusion, key caching, rotation, refetch cap, Supabase down (keys made in the test, `fake_supabase.py`) | nothing |
+| `test_account_api.py` | `/api/me`: user from the token only, 401/503, HTTPS, rate limit, tokens never logged, docs Authorize box | test DB |
 | `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP | test DB |
 | `test_deck_validation_db.py` | name lookup SQL, parse -> resolve -> validate | test DB |
 | `test_search.py` | query syntax, all vs target, name weighting, every filter, bad input | test DB |
