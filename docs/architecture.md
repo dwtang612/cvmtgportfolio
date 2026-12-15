@@ -64,8 +64,9 @@ like passwords.
   traces, and error-reporting payloads. A test sends a request with a sentinel key, forces
   success and failure paths, and asserts the sentinel appears in no captured log output.
 - [ ] **No server-side LLM key fallback**: a request without a user key gets `401`, never a
-  silent fallback to a key of ours. Phase 3 removes `ANTHROPIC_API_KEY` and `CLAUDE_MODEL` from
-  `config.py` and `.env.example`; local development uses BYOK like everyone else.
+  silent fallback to a key of ours. Phase 3 removes `ANTHROPIC_API_KEY` from `config.py` and
+  `.env.example`; local development uses BYOK like everyone else. The model settings stay
+  (they choose a model, not whose key pays).
 - [ ] **HTTPS only**: the deployed API rejects plain HTTP; no endpoint accepts a key otherwise.
 - [ ] **Clear failures**: a rejected or out-of-credit key returns a plain message naming the
   provider ("your Anthropic key was rejected"), never echoing the key or the provider's raw
@@ -103,10 +104,21 @@ like passwords.
 Claude is the only model, always on the user's key (`services/llm/`, Phase 3). Prompts, the
 `search_cards` tool schema, and the final JSON schema are defined once.
 
+Two model tiers (decided 2026-12-15), set in `backend/app/config.py`:
+- **Deckbuilding** (`claude_deckbuilding_model`, env `CLAUDE_DECKBUILDING_MODEL`, default
+  `claude-opus-5-5`): the complex job. `/deck/suggest` is a multi-step agent that searches,
+  weighs rules and synergy, and must return a valid diff, so it gets the strongest model.
+- **Simple** (`claude_simple_model`, env `CLAUDE_SIMPLE_MODEL`, default `claude-sonnet-5-5`):
+  every single-call job, starting with the `/deck/analyze` audit. A new AI job defaults to
+  this tier unless it is agentic deckbuilding work.
+- Both run on the user's key, so the tier sets the user's cost per request. Opus 5.5 is
+  about 2x Sonnet 5.5 per token. Opus 5.5 defaults to `medium` effort, so set `effort`
+  explicitly per call in Phase 3.
+
 | Job | Who pays | Model (default, overridable via env) | Notes |
 |---|---|---|---|
-| Whole-deck audit (`/deck/analyze`) | User (BYOK) | `claude-haiku-5-5` | Fast and cheap; 100 cards of oracle text fit easily |
-| Upgrade agent with tool calling (`/deck/suggest`) | User (BYOK) | `claude-sonnet-5-5` | Multi-step `search_cards` tool use, rules reasoning, strict JSON diffs |
+| Whole-deck audit (`/deck/analyze`) | User (BYOK) | Simple tier: `claude-sonnet-5-5` | One call; 100 cards of oracle text fit easily |
+| Upgrade agent with tool calling (`/deck/suggest`) | User (BYOK) | Deckbuilding tier: `claude-opus-5-5` | Multi-step `search_cards` tool use, rules reasoning, strict JSON diffs |
 | Card search (`search_cards`) | Nobody | none: Postgres full-text search | Claude writes keyword queries ("destroy all creatures"); SQL does the matching |
 
 Why no embeddings (2026-12-15): semantic search needed a Gemini key of ours (a bill, rate
@@ -366,6 +378,7 @@ Test suites (`backend/tests/`):
 | File | Covers | Needs |
 |---|---|---|
 | `test_scryfall_mapping.py` | field mapping, hashing, skip rules | nothing |
+| `test_config.py` | Claude model tiers: defaults and per-tier env overrides | nothing |
 | `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
 | `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
 | `test_ingest_db.py` | upsert, errata detection, pruning, price pass | test DB |
