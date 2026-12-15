@@ -18,8 +18,9 @@ models in real data and puts hard rules between the model and the user:
   ranking.
 - **Deterministic validation.** Legality, singleton rules, color identity, and card existence are
   checked in plain Python, not by asking the model to be careful.
-- **Two models, two jobs.** Gemini handles cheap, fast work (embeddings, whole-deck audits);
-  Claude handles multi-step tool use and structured add/cut suggestions.
+- **Bring your own key.** Audits and suggestions run on the user's own Anthropic or Gemini API
+  key, behind one provider interface, so either provider can do both jobs. Keys are used once per
+  request and never stored. The only AI cost the project pays is query embeddings for search.
 
 ## Architecture
 
@@ -30,10 +31,10 @@ flowchart LR
     ING --> DB[(Postgres + pgvector)]
     GEM_E --> DB
     UI[Web UI] --> API[FastAPI]
-    API -->|/deck/analyze| GEM_F[Gemini Flash audit]
-    API -->|/deck/suggest| CL[Claude agent]
-    CL -->|search_cards tool| DB
-    CL --> VAL[Deterministic validator]
+    API -->|/deck/analyze| AUD[Deck audit: Claude or Gemini, user's key]
+    API -->|/deck/suggest| AG[Upgrade agent: Claude or Gemini, user's key]
+    AG -->|search_cards tool| DB
+    AG --> VAL[Deterministic validator]
     VAL --> API
 ```
 
@@ -58,7 +59,7 @@ flowchart LR
 |---|---|---|
 | 1 | Schema, Scryfall delta ingestion, embeddings, cheapest-printing prices | Done |
 | 2 | `search_cards` (SQL filters + vector similarity), decklist parser, deck validator | In progress |
-| 3 | `POST /deck/analyze` (Gemini Flash), `POST /deck/suggest` (Claude + tool calling) | Planned |
+| 3 | `POST /deck/analyze` and `POST /deck/suggest` (tool calling) on the user's own Anthropic or Gemini key | Planned |
 | 4 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel | Planned |
 | 5 | GitHub Actions daily sync | Planned |
 
@@ -68,8 +69,8 @@ flowchart LR
 |---|---|
 | API | Python 3.13, FastAPI, psycopg 3 |
 | Database | PostgreSQL 17 + pgvector (HNSW, cosine) |
-| Embeddings, fast audits | Google Gemini (`gemini-embedding-001` at 768 dims, `gemini-2.5-flash`) |
-| Deckbuilding agent | Anthropic Claude (tool calling, structured JSON output) |
+| Embeddings | Google Gemini (`gemini-embedding-001` at 768 dims) |
+| Audits, deckbuilding agent | User's choice of Anthropic Claude or Google Gemini (bring your own key; tool calling, structured JSON output) |
 | Frontend | Next.js + TypeScript + Tailwind (Phase 4) |
 | Tooling | uv, ruff, pytest, Docker Compose, GitHub Actions |
 
