@@ -53,7 +53,9 @@ def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
 @app.get("/", include_in_schema=False)
 def dev_card_browser() -> FileResponse:
     """Throwaway data browser until the real frontend lands in Phase 5."""
-    return FileResponse(STATIC_DIR / "card_browser.html")
+    # no-cache: the browser revalidates every load (a cheap 304), so an edited page is never
+    # replaced by a stale copy. Without it, browsers guess a cache lifetime from Last-Modified.
+    return FileResponse(STATIC_DIR / "card_browser.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")
