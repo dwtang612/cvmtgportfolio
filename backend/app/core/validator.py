@@ -85,6 +85,7 @@ class CardInfo:
     edhrec_rank: int | None = None
     mana_cost: str = ""  # for deck stats and AI context; validation ignores both
     cmc: float = 0.0
+    price_usd: float | None = None  # cheapest paper printing; for budget checks
 
     def legality(self, fmt: str) -> str:
         return self.legalities.get(fmt, "not_legal")

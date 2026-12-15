@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
 
-import anthropic
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
@@ -19,7 +17,8 @@ from app import db
 from app.ingest.repository import upsert_cards
 from app.ingest.scryfall_mapping import map_card
 from app.main import app
-from app.services.llm.client import client_factory, make_client
+from app.services.llm.client import client_factory
+from tests.fake_anthropic import GOOD_AUDIT, FakeAnthropic, message
 from tests.scryfall_samples import DASH, SOL_RING, sample
 
 SENTINEL_KEY = "sk-ant-api03-SENTINEL" + "x" * 40  # fake; must never appear in logs or bodies
@@ -38,50 +37,6 @@ ISLAND = sample(
     edhrec_rank=None,
 )
 DECK = "1 Sol Ring\n59 Island"
-GOOD_AUDIT = {
-    "summary": "A mono-blue pile of Islands with one Sol Ring.",
-    "game_plan": "Play lands.",
-    "strengths": ["Sol Ring is fast mana."],
-    "weaknesses": ["No way to win."],
-    "roles": [
-        {"role": "ramp", "cards": ["sol ring", "Black Lotus"]},  # wrong case; not in deck
-        {"role": "win_condition", "cards": []},
-    ],
-    "upgrade_priorities": ["Add win conditions."],
-}
-
-
-def message(text: str, stop_reason: str = "end_turn") -> dict:
-    return {
-        "id": "msg_test",
-        "type": "message",
-        "role": "assistant",
-        "model": "claude-sonnet-5-5",
-        "content": [{"type": "text", "text": text}],
-        "stop_reason": stop_reason,
-        "stop_sequence": None,
-        "usage": {"input_tokens": 100, "output_tokens": 50},
-    }
-
-
-class FakeAnthropic:
-    """Records outgoing requests; answers with whatever `respond` returns."""
-
-    def __init__(self) -> None:
-        self.requests: list[httpx2.Request] = []
-        self.respond: Callable[[httpx2.Request], httpx2.Response] = lambda r: httpx2.Response(
-            200, json=message(json.dumps(GOOD_AUDIT))
-        )
-
-    def handler(self, request: httpx2.Request) -> httpx2.Response:
-        self.requests.append(request)
-        return self.respond(request)
-
-    def factory(self, key: str) -> anthropic.Anthropic:
-        transport = httpx2.MockTransport(self.handler)
-        return make_client(
-            key, http_client=anthropic.DefaultHttpxClient(transport=transport), max_retries=0
-        )
 
 
 @pytest.fixture
