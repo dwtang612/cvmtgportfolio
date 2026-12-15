@@ -71,7 +71,7 @@ flowchart LR
 | Database | PostgreSQL 17 + pgvector (HNSW, cosine) |
 | Embeddings | Google Gemini (`gemini-embedding-001` at 768 dims) |
 | Audits, deckbuilding agent | User's choice of Anthropic Claude or Google Gemini (bring your own key; tool calling, structured JSON output) |
-| Frontend | Next.js + TypeScript + Tailwind (Phase 4) |
+| Frontend | Next.js + TypeScript + Tailwind (Phase 5) |
 | Tooling | uv, ruff, pytest, Docker Compose, GitHub Actions |
 
 ## Run it locally
