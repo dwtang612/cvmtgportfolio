@@ -18,6 +18,9 @@ that retired design; nothing in it reflects the current system.
 - [x] Step 1: repo setup, `.gitignore`, `docker-compose.yml`, `db/schema.sql`
 - [x] Phase 1: `scripts/ingest_scryfall.py` (delta ingestion + embeddings), 28 tests passing; live run verified 2026-12-14 (35,056 cards, ~6s without embeddings, 71 MB table)
 - [ ] Phase 2: `search_cards` service + `core/validator.py`
+  - [x] `core/decklist_parser.py` + `core/validator.py` + `services/deck_validation.py`;
+    166 tests passing plus 13 live-data tests (`--live`), 98% coverage, 2026-12-15
+  - [ ] `search_cards` service
 - [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own key
   (bring-your-own-key, either provider), with the launch checklist below built in, not bolted on
 - [ ] Phase 4: accounts + inventory (hosted auth, `printings` and `inventory_items` tables,
@@ -205,8 +208,14 @@ Data quirks seen in the live file (relevant to Phase 2):
   legal in the requested format, then lowest `edhrec_rank`; report ambiguity instead of guessing.
 - 1,616 cards are legal in no format (Un-cards, old "Summon" promos, Stickers). Format filters
   exclude them; they sort last in the embedding backlog (`edhrec_rank` NULL).
-- Meld results (e.g. Brisela) exist as their own rows with empty `mana_cost`; they are not
-  deckable on their own and the validator should reject them.
+- Meld results (e.g. Brisela) exist as their own rows; they are not deckable on their own and
+  the validator rejects them. Empty `mana_cost` does NOT identify them: front-face meld lands
+  (Hanweir Battlements, Argoth) have none either. A meld result is `layout = 'meld'` with no
+  "meld" in its oracle text (fronts explain the meld; results do not).
+- Face names collide with real cards: `prepare`-layout cards (Dec 2026) carry a classic spell
+  as their second face ("Emeritus of Conflict // Lightning Bolt", "Harmonized Trio //
+  Brainstorm", 20+ staples). Name resolution must prefer a full-name match over a face match,
+  or every deck with Lightning Bolt comes back "ambiguous".
 
 ### Search rules (Phase 2)
 
@@ -225,12 +234,28 @@ With selective filters, HNSW can return fewer than `k` rows; set
 
 ### Validator rules (Phase 2, `core/validator.py`, pure functions, no LLM)
 
-- Card existence: exact case-insensitive match on `name` or any `face_names` entry.
+Pipeline (`services/deck_validation.check_decklist`): `core/decklist_parser` (text -> entries)
+-> `lookup_cards` (the one DB query: every card whose `lower(name)` or any lowered face name
+matches) -> `resolve_entries` (one card per name) -> `validate_deck` (format rules). No user
+key needed, so it runs before any LLM call. Rule details live in the `validator.py` docstring.
+
+- Card existence: exact case-insensitive match on `name` or any `face_names` entry; a full-name
+  match always beats a face-name match.
+- Several matches: the single format-legal one wins; several legal ones are `ambiguous_name`
+  (never guessed); none legal picks the lowest `edhrec_rank`, which then fails legality.
 - Format legality: `legalities[format] in {"legal", "restricted"}`; restricted means max 1 copy.
-- Commander: exactly 100 cards incl. commander(s); singleton except basic lands and cards whose
-  oracle text says "A deck can have any number of cards named"; every card's `color_identity`
-  is a subset of the commander's (union for partners).
-- Constructed (60-card formats): min 60 main, max 4 copies except basics, sideboard <= 15.
+- Commander-style (`commander`, `duel`, `brawl` 100; `standardbrawl` 60): exact size incl.
+  commander(s); singleton except basic lands, "any number of cards named", and "up to N cards
+  named" (Nazgul, Seven Dwarves); one commander or a valid pair (Partner, Friends forever,
+  Background, Doctor's companion); every main and companion card's `color_identity` is a
+  subset of the commanders' union. Sideboard entries are a warning, not counted.
+- Constructed (60-card formats): min 60 main, max 4 copies across main + sideboard except
+  basics, sideboard (companion included) <= 15.
+- Issues carry a stable `code` for the frontend; `sideboard_ignored` is a warning, every
+  other code makes the deck invalid.
+- Known gaps: "Partner with <name>" is treated as plain Partner; Pauper Commander,
+  Oathbreaker, Gladiator unsupported; names match exactly (no accent folding: "Nazgul" does
+  not find Nazgûl).
 
 ### Accounts and inventory (Phase 4)
 
@@ -325,8 +350,26 @@ uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --re
 #   -> http://localhost:8010/docs is the auto-generated API explorer
 
 cd backend && uv run pytest      # DB tests use <db>_test next to DATABASE_URL; skipped if DB is down
+cd backend && uv run pytest --live   # also checks the real ingested DB (read-only); after ingests
 cd backend && uv run ruff check . ../scripts && uv run ruff format . ../scripts
 ```
+
+Test suites (`backend/tests/`):
+
+| File | Covers | Needs |
+|---|---|---|
+| `test_scryfall_mapping.py` | field mapping, hashing, skip rules | nothing |
+| `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
+| `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
+| `test_embeddings.py` | Gemini batching, normalization, retry and backoff (fake client) | nothing |
+| `test_ingest_db.py` | upsert, pruning, price pass, embedding backlog | test DB |
+| `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP | test DB |
+| `test_deck_validation_db.py` | name lookup SQL, parse -> resolve -> validate | test DB |
+| `test_api.py` | every `/api/cards` filter, sort, page, 422, injection, `/health`, `/` | test DB |
+| `test_live_data.py` | our assumptions hold on real Scryfall data (meld, basics, names) | `--live` |
+
+A `--live` failure after an ingest usually means Scryfall's data changed shape (as the
+`prepare` layout did); fix the code, then add a hand-built unit test for the new case.
 
 `scripts/` puts `backend/` on `sys.path` itself: on macOS the `.venv` can get the hidden file
 flag and Python 3.13+ silently skips hidden `.pth` files, which breaks uv's editable install.

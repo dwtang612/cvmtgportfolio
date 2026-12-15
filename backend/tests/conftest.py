@@ -19,6 +19,40 @@ if str(BACKEND_DIR) not in sys.path:
 SCHEMA_SQL = (REPO_ROOT / "db" / "schema.sql").read_text()
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--live",
+        action="store_true",
+        help="also run tests marked `live` against the real DATABASE_URL (read-only)",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if config.getoption("--live"):
+        return
+    skip = pytest.mark.skip(reason="live data test; run with --live")
+    for item in items:
+        if "live" in item.keywords:
+            item.add_marker(skip)
+
+
+@pytest.fixture(scope="session")
+def live_conn():
+    """Read-only connection to the real, ingested database (not the _test copy)."""
+    url = get_settings().database_url
+    if not url:
+        pytest.skip("DATABASE_URL not set")
+    try:
+        conn = psycopg.connect(url, autocommit=True, connect_timeout=3)
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"Postgres not reachable ({exc.__class__.__name__}); run docker compose up -d")
+    with conn:
+        conn.execute("SET default_transaction_read_only = on")  # a test can never write here
+        if conn.execute("SELECT count(*) FROM cards").fetchone()[0] == 0:
+            pytest.skip("cards table is empty; run scripts/ingest_scryfall.py first")
+        yield conn
+
+
 def _test_db_url() -> str | None:
     if url := os.getenv("TEST_DATABASE_URL"):
         return url

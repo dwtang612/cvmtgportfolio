@@ -16,7 +16,10 @@ def open_pool() -> ConnectionPool:
         url = get_settings().database_url
         if not url:
             raise RuntimeError("DATABASE_URL is not set (see .env.example)")
-        _pool = ConnectionPool(url, min_size=1, max_size=5, kwargs={"row_factory": dict_row})
+        # open=True explicitly: psycopg_pool's default is changing to False
+        _pool = ConnectionPool(
+            url, min_size=1, max_size=5, kwargs={"row_factory": dict_row}, open=True
+        )
     return _pool
 
 
