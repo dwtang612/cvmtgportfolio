@@ -32,7 +32,7 @@ app.include_router(cards.router)
 
 @app.get("/", include_in_schema=False)
 def dev_card_browser() -> FileResponse:
-    """Throwaway data browser until the real frontend lands in Phase 4."""
+    """Throwaway data browser until the real frontend lands in Phase 5."""
     return FileResponse(STATIC_DIR / "card_browser.html")
 
 

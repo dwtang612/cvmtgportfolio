@@ -12,6 +12,6 @@ every session starts with it:
   or phase status, update the doc in the same change.
 - Some pieces are Dennis's to build (Phase 2: `backend/app/core/decklist_parser.py`). Review his
   code; do not write it for him unless he asks.
-- Phase 4 kickoff: Dennis brings 3 to 5 UI references and a one-line direction. Build to that
+- Phase 5 (frontend) kickoff: Dennis brings 3 to 5 UI references and a one-line direction. Build to that
   brief, not a generic template.
 - Git: Claude does not commit or push; it prints the commands for Dennis to run.
