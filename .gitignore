@@ -76,3 +76,4 @@ next-env.d.ts
 !.vscode/extensions.json
 *.swp
 *.log
+
