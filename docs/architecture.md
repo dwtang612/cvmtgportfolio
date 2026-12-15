@@ -229,9 +229,9 @@ for exactly one credential header, holding the user's key.
 
 ## Database (`db/schema.sql`)
 
-Postgres 17 (no extensions), local via `docker compose up -d` on host port **5433**.
-(The compose file still uses the `pgvector/pgvector:pg17` image, which is plain Postgres 17
-plus an unused extension; switch to `postgres:17` on a fresh volume whenever convenient.)
+Postgres 17 (no extensions), local via `docker compose up -d` on host port **5433**, using the
+official `postgres:17` image. (Until 2026-12-15 it was `pgvector/pgvector:pg17`, the same
+Postgres 17; an existing volume works with either, since no database ever had the extension.)
 Portable to Supabase/Neon: the schema is idempotent, just run it against their URL.
 
 `cards` (one row per Oracle card, PK `oracle_id`):
@@ -511,6 +511,7 @@ uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --re
 
 cd backend && uv run pytest      # DB tests use <db>_test next to DATABASE_URL; skipped if DB is down
 cd backend && uv run pytest --live   # also checks the real ingested DB (read-only); after ingests
+cd backend && uv run pytest --live --cov=app --cov-report=term-missing   # 99% on 2026-12-15
 cd backend && uv run ruff check . ../scripts && uv run ruff format . ../scripts
 ```
 
@@ -533,6 +534,7 @@ Test suites (`backend/tests/`):
 | `test_search.py` | query syntax, all vs target, name weighting, every filter, bad input | test DB |
 | `test_api.py` | every `/api/cards` filter, sort, page, 422, injection, `/health`, `/` | test DB |
 | `test_live_data.py` | real Scryfall data: meld, basics, names, search finds the staples | `--live` |
+| `test_repo_hygiene.py` | no iCloud `"name 2.py"` duplicates in `app/`, `tests/` or `scripts/` | nothing |
 
 A `--live` failure after an ingest usually means Scryfall's data changed shape (as the
 `prepare` layout did); fix the code, then add a hand-built unit test for the new case.
@@ -545,6 +547,11 @@ the real environment is `backend/.venv.nosync` (iCloud skips `*.nosync`) and `ba
 is a symlink to it, so every `uv` command works unchanged. To rebuild:
 `cd backend && rm -rf .venv .venv.nosync && UV_PROJECT_ENVIRONMENT=.venv.nosync uv sync && ln -s .venv.nosync .venv`.
 `scripts/` also puts `backend/` on `sys.path` itself, as a second line of defense.
+
+iCloud also leaves `"name 2.py"` copies in the source tree when git rewrites a file (branch
+switch, pull): 14 of them on 2026-12-15, which pytest silently ran as 73 extra tests and
+coverage counted. `test_repo_hygiene.py` now fails, listing them. Check each against its
+original (`git hash-object`; all 14 were identical) before deleting.
 
 Test fixtures live in `backend/tests/scryfall_samples.py` as Python dicts (not JSON). Escape
 Scryfall's em dashes in type lines are built from `DASH = chr(0x2014)` (ruff format rewrote
