@@ -76,3 +76,12 @@ next-env.d.ts
 !.vscode/extensions.json
 *.swp
 *.log
+
+# ---------------------------------------------------------------
+# Claude Code: share project skills only. Personal settings and
+# launch.json (machine-specific paths) stay local. The global gitignore
+# excludes .claude/, so the folder is re-included here.
+# ---------------------------------------------------------------
+!.claude/
+.claude/*
+!.claude/skills/
