@@ -1,56 +1,77 @@
-# Dependencies
-node_modules/
-.pnp
-.pnp.*
-.yarn/install-state.gz
+# ---------------------------------------------------------------
+# Secrets
+# ---------------------------------------------------------------
+.env
+.env.*
+.env.local
+!.env.example
 
-# Build outputs
+# ---------------------------------------------------------------
+# Data: Scryfall bulk files and any local databases.
+# Blanket *.json keeps multi-hundred-MB bulk dumps out of git.
+# Config files the toolchain needs are re-included explicitly below.
+# ---------------------------------------------------------------
+*.json
+*.jsonl
+*.json.gz
+*.db
+*.sqlite
+*.sqlite3
+data/
+tmp/
+scryfall_cache/
+
+# Re-include required JSON configs (frontend and tooling)
+!package.json
+!**/package.json
+!package-lock.json
+!**/package-lock.json
+!tsconfig*.json
+!**/tsconfig*.json
+!**/components.json
+!.vscode/extensions.json
+# Hand-written test fixtures (small, curated subsets only)
+!backend/tests/fixtures/*.json
+
+# ---------------------------------------------------------------
+# Docker volume data (compose uses a named volume, this is belt and braces)
+# ---------------------------------------------------------------
+docker_data/
+pgdata/
+
+# ---------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# ---------------------------------------------------------------
+# Node / Next.js
+# ---------------------------------------------------------------
+node_modules/
 .next/
 out/
 dist/
 build/
+*.tsbuildinfo
+next-env.d.ts
 .turbo/
-
-# Testing
-coverage/
-*.lcov
-
-# Environment
-.env
-.env*.local
-.env.local
-.env.development.local
-.env.production.local
-
-# Vercel
 .vercel/
 
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.venv/
-venv/
-.uv/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-*.egg-info/
-
-# Editor / OS
+# ---------------------------------------------------------------
+# Editor / OS / logs
+# ---------------------------------------------------------------
 .DS_Store
-.vscode/
 .idea/
+.vscode/*
+!.vscode/extensions.json
 *.swp
-
-# Logs
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-
-# Local CV artifacts
-apps/cv/data/
-apps/cv/.cache/
