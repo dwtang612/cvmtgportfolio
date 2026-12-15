@@ -356,7 +356,10 @@ key needed, so it runs before any LLM call. Rule details live in the `validator.
 - Format legality: `legalities[format] in {"legal", "restricted"}`; restricted means max 1 copy.
 - Commander-style (`commander`, `duel`, `brawl` 100; `standardbrawl` 60): exact size incl.
   commander(s); singleton except basic lands, "any number of cards named", and "up to N cards
-  named" (Nazgul, Seven Dwarves); one commander or a valid pair (Partner, Friends forever,
+  named" (Nazgul, Seven Dwarves); the commander is a legendary creature, a legendary Vehicle
+  or Spacecraft with a power/toughness box (rule 903.3 since Edge of Eternities; Deep Space 9
+  and The Eternity Elevator have none, so they cannot lead), or says it can be your commander;
+  one commander or a valid pair (Partner, Friends forever,
   Background, Doctor's companion); every main and companion card's `color_identity` is a
   subset of the commanders' union. Sideboard entries are a warning, not counted.
 - Constructed (60-card formats): min 60 main, max 4 copies across main + sideboard except

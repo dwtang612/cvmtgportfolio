@@ -27,6 +27,7 @@ def card(
     layout: str = "normal",
     faces: tuple[str, ...] = (),
     rank: int | None = 100,
+    pt: tuple[str, str] | None = None,
 ) -> CardInfo:
     everywhere = {f: "legal" for f in ("commander", "brawl", "standardbrawl", "modern", "vintage")}
     return CardInfo(
@@ -39,6 +40,8 @@ def card(
         color_identity=frozenset(identity),
         legalities=legal if legal is not None else everywhere,
         edhrec_rank=rank,
+        power=pt[0] if pt else None,
+        toughness=pt[1] if pt else None,
     )
 
 
@@ -212,6 +215,31 @@ def test_planeswalker_commander_only_in_brawl():
         validate_deck(commander_deck(commander=jace), "commander")
     )
     assert validate_deck(commander_deck(commander=jace), "brawl") == []
+
+
+@pytest.mark.parametrize("fmt", ["commander", "brawl"])
+@pytest.mark.parametrize(
+    "type_line",
+    [f"Legendary Artifact {DASH} Spacecraft", f"Legendary Artifact {DASH} Vehicle"],
+)
+def test_legendary_vehicle_or_spacecraft_with_power_toughness_is_eligible(type_line, fmt):
+    ship = card("Infinite Guideline Station", type_line=type_line, pt=("7", "15"))
+    assert validate_deck(commander_deck(commander=ship), fmt) == []
+
+
+@pytest.mark.parametrize(
+    "ship",
+    [
+        # no power/toughness box, like The Eternity Elevator and Deep Space 9
+        card("Eternity Elevator", type_line=f"Legendary Artifact {DASH} Spacecraft"),
+        card("Shuttle", type_line=f"Artifact {DASH} Spacecraft", pt=("3", "3")),  # not legendary
+        card("Cart", type_line=f"Artifact {DASH} Vehicle", pt=("3", "2")),
+    ],
+)
+def test_other_vehicles_and_spacecraft_are_not_eligible(ship):
+    issues = validate_deck(commander_deck(commander=ship), "commander")
+    assert "commander_not_eligible" in codes(issues)
+    assert "Vehicle or Spacecraft with power and toughness" in issues[0].message
 
 
 def _two_commanders(a: CardInfo, b: CardInfo) -> list[ResolvedEntry]:
