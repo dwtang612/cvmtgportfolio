@@ -101,6 +101,7 @@ backend/app/ingest/            Scryfall field mapping (pure) and SQL
 backend/app/services/          Gemini embedder (shared by ingestion and search)
 backend/app/api/               FastAPI routes
 backend/tests/                 pytest suite
+docs/architecture.md           Architecture, schema, and conventions
 ```
 
 ## License and data
