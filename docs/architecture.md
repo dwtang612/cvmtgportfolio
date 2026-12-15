@@ -393,13 +393,22 @@ CREATE TABLE inventory_items (
   scryfall_id uuid NOT NULL REFERENCES printings(scryfall_id),
   finish      text NOT NULL,
   condition   text NOT NULL DEFAULT 'NM',
+  language    text NOT NULL DEFAULT 'en', -- Scryfall language code: en, fr, de, ja, ...
   quantity    int  NOT NULL CHECK (quantity > 0),
   updated_at  timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (user_id, scryfall_id, finish, condition)
+  PRIMARY KEY (user_id, scryfall_id, finish, condition, language)
 );
 ```
 
 - Adding copies is an upsert that increments `quantity`; removing the last copy deletes the row.
+- **Language is recorded by the player, not looked up (decided 2026-12-15).** `default_cards`
+  holds English printings only (plus cards printed in just one other language), so
+  `printings` has one row per set code and collector number, and a French copy points at
+  that same row with `language = 'fr'`. Codes are Scryfall's (`en, es, fr, de, it, pt, ja,
+  ko, ru, zhs, zht, he, la, grc, ar, sa, ph`), checked by the API, not trusted from input.
+  Known limit: prices and images shown are the English printing's; a foreign copy can be
+  worth more or less. Reading Scryfall's all-languages file instead (several times larger)
+  is the upgrade path if per-language prices or art ever matter.
 - Per-card totals ("do I own Sol Ring?") join `inventory_items -> printings -> cards`.
 - `printings` is filled by the existing price pass, which already streams `default_cards`
   (every printing); no new download. Same skip rules as the price pass.
