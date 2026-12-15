@@ -22,6 +22,21 @@ database, and every suggested change passes a deterministic validator.
 
 Work one phase at a time and stop for review between phases.
 
+### Launch decisions (2026-12-15)
+
+- **v1 has no accounts.** The frontend is a Next.js static export (`output: "export"`) served
+  from GitHub Pages; it calls the FastAPI backend on a separate host, with a hosted
+  Postgres + pgvector. No server components that fetch at request time, no Next API routes.
+- **API keys never reach the frontend.** Gemini/Claude are called only by the backend; the
+  page talks only to our API. Backend CORS allows the Pages origin.
+- **Saved decks live in browser `localStorage`** as versioned JSON (`{"version": 1, ...}`)
+  keyed by Scryfall IDs, never by card name, so a later account system can import them.
+- **Later (unscheduled): accounts + inventory.** Login via a hosted auth service (Supabase
+  Auth, Clerk, or Auth0; send tokens in a header, not cross-site cookies), and inventory
+  import from Excel/CSV. Inventory is per printing (set, collector number, finish,
+  condition), so it needs a `printings` table; `cards` today is one row per Oracle card.
+  Import reuses the decklist parser's name resolution.
+
 ## Hybrid AI architecture
 
 | Job | Provider | Model (default, overridable via env) | Why |
