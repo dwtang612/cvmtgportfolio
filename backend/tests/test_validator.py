@@ -82,6 +82,18 @@ def test_face_name_and_full_name_both_resolve_without_ambiguity():
     assert result.issues == []
 
 
+def test_full_name_beats_a_face_with_the_same_name():
+    bolt = card("Lightning Bolt", rank=5)
+    emeritus = card(
+        "Emeritus of Conflict // Lightning Bolt", faces=("Emeritus of Conflict", "Lightning Bolt")
+    )
+    candidates = group_candidates([emeritus, bolt], ["Lightning Bolt", "Emeritus of Conflict"])
+    entries = [DeckEntry(1, "Lightning Bolt", "main"), DeckEntry(1, "Emeritus of Conflict", "main")]
+    result = resolve_entries(entries, candidates, "commander")
+    assert [e.card for e in result.entries] == [bolt, emeritus]
+    assert result.issues == []
+
+
 def test_same_card_matched_twice_is_not_ambiguous():
     sol = card("Sol Ring")
     result = resolve_entries([DeckEntry(1, "Sol Ring", "main")], {"sol ring": [sol, sol]}, "modern")

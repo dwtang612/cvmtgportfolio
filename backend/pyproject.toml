@@ -28,6 +28,7 @@ packages = ["app"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["live: needs the real ingested DB; skipped unless pytest is run with --live"]
 
 [tool.ruff]
 line-length = 100

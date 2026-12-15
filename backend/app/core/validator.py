@@ -6,8 +6,10 @@ Two pure steps, so every rule is testable with hand-built cards:
    DB by `app.services.deck_validation`) and picks one card per name, or reports why not.
 2. `validate_deck` checks the resolved deck against the format's rules.
 
-Name resolution. Exact, case-insensitive match on the full name or any face name. Names are
-not unique (Un-card variants, playtest cards), so when several cards match:
+Name resolution. Exact, case-insensitive match on the full name or any face name. A full-name
+match always beats a face-name match: some faces reuse a real card's name ("Emeritus of
+Conflict // Lightning Bolt"), and "Lightning Bolt" in a decklist means the real card. Full
+names are not unique either (Un-card variants, playtest cards), so when several still match:
     - exactly one is legal in the format: use it;
     - several are legal: report `ambiguous_name`, never guess;
     - none is legal: use the most played (lowest edhrec_rank); it fails legality anyway,
@@ -163,14 +165,18 @@ def resolve_entries(
     for entry in entries:
         if entry.section == "maybeboard":
             continue
-        found = list(candidates.get(name_key(entry.name), ()))
+        key = name_key(entry.name)
+        found = list(candidates.get(key, ()))
         if not found:
             result.issues.append(
                 Issue("unknown_card", f"No card named '{entry.name}'.", entry.name)
             )
             continue
 
-        unique = {card.oracle_id: card for card in found}
+        # A full-name match beats a face-name match: "Lightning Bolt" is the card, not the
+        # back face of "Emeritus of Conflict // Lightning Bolt" (prepare layout).
+        full_name = [card for card in found if name_key(card.name) == key]
+        unique = {card.oracle_id: card for card in (full_name or found)}
         if len(unique) == 1:
             card = next(iter(unique.values()))
         else:
