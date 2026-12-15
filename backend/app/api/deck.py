@@ -12,7 +12,8 @@ import dataclasses
 import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.limits import ai_rate_limit, free_rate_limit, require_https
@@ -32,6 +33,20 @@ from app.services.llm.audit import (
 from app.services.llm.client import ClientFactory, client_factory, read_provider_key
 from app.services.search import SearchFilters, search_cards
 from app.services.suggestion_check import CheckedSuggestions, check_suggestions
+
+# Only so /docs shows an "Authorize" box for the key and the OpenAPI spec names the header.
+# auto_error=False: it never rejects anything; `read_provider_key` does the real check, with
+# our own messages, and its return value is discarded here.
+provider_key_docs = APIKeyHeader(
+    name="X-Provider-Key",
+    scheme_name="AnthropicKey",
+    description=(
+        "Your own Anthropic API key. Sent with each AI request, used for that request only, "
+        "and never stored or logged."
+    ),
+    auto_error=False,
+)
+AI_ROUTE = [Depends(require_https), Depends(ai_rate_limit), Security(provider_key_docs)]
 
 router = APIRouter(prefix="/deck", tags=["deck"])
 
@@ -101,7 +116,7 @@ def validate(body: DeckRequest) -> dict[str, Any]:
     return _report_json(_check(body))
 
 
-@router.post("/analyze", dependencies=[Depends(require_https), Depends(ai_rate_limit)])
+@router.post("/analyze", dependencies=AI_ROUTE)
 def analyze(
     body: DeckRequest,
     request: Request,
@@ -142,7 +157,7 @@ def _audit_json(result: AuditResult, report: DeckReport, *, cached: bool) -> dic
     }
 
 
-@router.post("/suggest", dependencies=[Depends(require_https), Depends(ai_rate_limit)])
+@router.post("/suggest", dependencies=AI_ROUTE)
 def suggest(
     body: SuggestRequest,
     request: Request,

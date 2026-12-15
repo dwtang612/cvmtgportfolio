@@ -305,3 +305,13 @@ def test_https_required_when_configured(client, fake, monkeypatch):
     assert fake.requests == []
     secure = TestClient(app, base_url="https://testserver")
     assert analyze(secure).status_code == 200
+
+
+def test_docs_offer_a_key_field_on_ai_routes_only(client):
+    spec = client.get("/openapi.json").json()
+    scheme = spec["components"]["securitySchemes"]["AnthropicKey"]
+    assert scheme == {**scheme, "type": "apiKey", "in": "header", "name": "X-Provider-Key"}
+    assert "never stored" in scheme["description"]
+    for path in ("/deck/analyze", "/deck/suggest"):
+        assert spec["paths"][path]["post"]["security"] == [{"AnthropicKey": []}]
+    assert "security" not in spec["paths"]["/deck/validate"]["post"]
