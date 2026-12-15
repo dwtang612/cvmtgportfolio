@@ -180,7 +180,6 @@ function show(c) {
       <dt>Price</dt><dd>${c.price_usd != null ? "$" + c.price_usd.toFixed(2) : "none"}</dd>
       <dt>EDHREC rank</dt><dd>${c.edhrec_rank ?? "none"}</dd>
       <dt>Game Changer</dt><dd>${c.game_changer ? "yes" : "no"}</dd>
-      <dt>Embedded</dt><dd class="${c.embedded ? "yes" : "no"}">${c.embedded ? "yes" : "not yet"}</dd>
     </dl>
     <p>${c.legal_in.map(f => `<span class="pill">${esc(f)}</span>`).join("") || "<i>legal nowhere</i>"}</p>
     <p><a href="${esc(c.scryfall_uri)}" target="_blank" rel="noopener" style="color:var(--accent)">Open on Scryfall</a></p>
@@ -202,7 +201,7 @@ more.addEventListener("click", () => load(false));
 
 fetch("/api/cards/stats").then(r => r.json()).then(s => {
   document.getElementById("stats").textContent =
-    `${s.cards.toLocaleString()} cards, ${s.embedded.toLocaleString()} embedded, ` +
+    `${s.cards.toLocaleString()} cards, ` +
     `last sync ${s.last_sync ? new Date(s.last_sync).toLocaleString() : "never"}`;
 });
 load(true);

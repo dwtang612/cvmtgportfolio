@@ -61,8 +61,8 @@ class CardRow:
     scryfall_uri: str | None
     content_hash: str
 
-    def embedding_text(self) -> str:
-        return embedding_text(self.name, self.mana_cost, self.type_line, self.oracle_text)
+    def rules_text(self) -> str:
+        return rules_text(self.name, self.mana_cost, self.type_line, self.oracle_text)
 
 
 def should_skip(card: dict[str, Any]) -> bool:
@@ -74,10 +74,9 @@ def should_skip(card: dict[str, Any]) -> bool:
     return type_line.startswith("Token") or type_line == "Card"
 
 
-def embedding_text(
-    name: str, mana_cost: str | None, type_line: str, oracle_text: str | None
-) -> str:
-    """The exact string we embed. content_hash is sha256 of this, nothing else."""
+def rules_text(name: str, mana_cost: str | None, type_line: str, oracle_text: str | None) -> str:
+    """A card's rules identity. content_hash is sha256 of this and nothing else, so prices,
+    legality and rank changes never count as a text change."""
     return " | ".join([name, mana_cost or "", type_line, oracle_text or ""])
 
 
@@ -108,7 +107,7 @@ def map_card(card: dict[str, Any]) -> CardRow | None:
     if colors is None:
         colors = sorted({c for f in faces for c in f.get("colors", [])})
 
-    row_text = embedding_text(name, mana_cost, type_line, oracle_text)
+    row_text = rules_text(name, mana_cost, type_line, oracle_text)
 
     return CardRow(
         oracle_id=oracle_id,
