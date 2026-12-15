@@ -9,6 +9,10 @@ A Magic: The Gathering deckbuilding assistant grounded in Scryfall bulk data.
 The LLMs never invent cards: every card they mention must come back from our
 database, and every suggested change passes a deterministic validator.
 
+History: the project began as a Next.js inventory tracker with photo card recognition, then
+was rebuilt as this Python AI service in Dec 2026. `docs/legacy_architecture_v1.svg` shows
+that retired design; nothing in it reflects the current system.
+
 ## Status
 
 - [x] Step 1: repo setup, `.gitignore`, `CLAUDE.md`, `docker-compose.yml`, `db/schema.sql`
