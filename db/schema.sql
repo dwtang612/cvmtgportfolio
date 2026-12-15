@@ -141,7 +141,111 @@ CREATE TABLE IF NOT EXISTS printings (
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- "C21 263" names exactly one printing (unique across all 101,255 on 2026-12-15).
-CREATE UNIQUE INDEX IF NOT EXISTS printings_set_number_idx ON printings (set_code, collector_number);
+-- "C21 263" names exactly one printing (unique across all 101,255 on 2026-12-15). A deferred
+-- constraint, checked at commit: when Scryfall reissues a printing under a new id, the sync
+-- inserts the new row, moves owned copies to it, then deletes the old one, all in one
+-- transaction (4c).
+DROP INDEX IF EXISTS printings_set_number_idx;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'printings_set_number_key') THEN
+        ALTER TABLE printings ADD CONSTRAINT printings_set_number_key
+            UNIQUE (set_code, collector_number) DEFERRABLE INITIALLY DEFERRED;
+    END IF;
+END
+$$;
 CREATE INDEX IF NOT EXISTS printings_oracle_id_idx ON printings (oracle_id);
 ALTER TABLE sync_runs DROP COLUMN IF EXISTS cards_embedded;
+
+-- A player's collection (Phase 4c): copies of printings. user_id is the Supabase user ID from
+-- the verified sign-in token, never from request input. One row per printing, finish,
+-- condition and language; adding copies increments quantity, removing the last deletes it.
+CREATE TABLE IF NOT EXISTS inventory_items (
+    user_id      UUID        NOT NULL,
+    -- RESTRICT: nothing may delete a printing someone owns. The sync keeps owned printings
+    -- Scryfall dropped, and moves copies when Scryfall reissues one under a new id.
+    scryfall_id  UUID        NOT NULL REFERENCES printings (scryfall_id) ON DELETE RESTRICT,
+    finish       TEXT        NOT NULL CHECK (finish IN ('nonfoil', 'foil', 'etched')),
+    condition    TEXT        NOT NULL DEFAULT 'NM' CHECK (condition IN ('NM', 'LP', 'MP', 'HP', 'DMG')),
+    -- Scryfall's language codes, recorded by the player (default_cards is English-only).
+    language     TEXT        NOT NULL DEFAULT 'en' CHECK (language IN (
+                     'en', 'es', 'fr', 'de', 'it', 'pt', 'ja', 'ko', 'ru', 'zhs', 'zht',
+                     'he', 'la', 'grc', 'ar', 'sa', 'ph', 'qya', 'tlh')),
+    quantity     INTEGER     NOT NULL CHECK (quantity > 0 AND quantity <= 100000),
+    added_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, scryfall_id, finish, condition, language)
+);
+
+CREATE INDEX IF NOT EXISTS inventory_items_scryfall_id_idx ON inventory_items (scryfall_id);
+
+-- ---------------------------------------------------------------- least privilege (Phase 4c)
+-- The deployed backend logs in as mtg_app, never as the database owner. mtg_app can use our
+-- own tables and nothing else: on Supabase it cannot read or change Supabase's auth schema
+-- (users, emails, sessions). Created without login here; at deployment (Phase 6) it gets a
+-- password once, by hand: ALTER ROLE mtg_app LOGIN PASSWORD '...'. Locally the owner role
+-- is used as before.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mtg_app') THEN
+        CREATE ROLE mtg_app NOLOGIN;
+    END IF;
+END
+$$;
+
+GRANT USAGE ON SCHEMA public TO mtg_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON cards, printings, inventory_items, sync_runs TO mtg_app;
+GRANT USAGE, SELECT ON SEQUENCE sync_runs_id_seq TO mtg_app;
+DO $$
+BEGIN
+    -- the ingest sync stages rows in temporary tables
+    EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO mtg_app', current_database());
+END
+$$;
+
+-- Deleting an account: the one privileged act the backend needs. A SECURITY DEFINER function
+-- runs as its owner (who may delete from auth.users on Supabase), but does exactly one thing
+-- for exactly one user ID, which the backend takes from the verified sign-in token. It lives
+-- in a schema of its own, never exposed by Supabase's Data API, and only mtg_app (and the
+-- owner) may call it. Where there is no auth.users (local Postgres), only our rows go.
+CREATE SCHEMA IF NOT EXISTS app_private;
+REVOKE ALL ON SCHEMA app_private FROM PUBLIC;
+GRANT USAGE ON SCHEMA app_private TO mtg_app;
+
+CREATE OR REPLACE FUNCTION app_private.delete_account(target UUID)
+RETURNS TABLE (deleted_entries INTEGER, account_deleted BOOLEAN)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    entries INTEGER;
+    accounts INTEGER := 0;
+BEGIN
+    IF target IS NULL THEN
+        RAISE EXCEPTION 'target user id is required';
+    END IF;
+    DELETE FROM public.inventory_items WHERE user_id = target;
+    GET DIAGNOSTICS entries = ROW_COUNT;
+    IF to_regclass('auth.users') IS NOT NULL THEN
+        -- Supabase removes the user's sessions and identities with it (foreign keys)
+        EXECUTE 'DELETE FROM auth.users WHERE id = $1' USING target;
+        GET DIAGNOSTICS accounts = ROW_COUNT;
+    END IF;
+    RETURN QUERY SELECT entries, accounts > 0;
+END
+$$;
+
+REVOKE ALL ON FUNCTION app_private.delete_account(UUID) FROM PUBLIC;
+DO $$
+BEGIN
+    -- Supabase grants new functions to these API roles by default; take that back.
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON FUNCTION app_private.delete_account(UUID) FROM anon;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        REVOKE ALL ON FUNCTION app_private.delete_account(UUID) FROM authenticated;
+    END IF;
+END
+$$;
+GRANT EXECUTE ON FUNCTION app_private.delete_account(UUID) TO mtg_app;

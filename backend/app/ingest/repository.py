@@ -114,7 +114,7 @@ class PruneRefused(RuntimeError):
 
 
 def prune_missing(conn: psycopg.Connection, seen_ids: set[str], min_ratio: float = 0.9) -> int:
-    """Delete cards absent from a complete bulk file.
+    """Delete cards absent from a complete bulk file, except cards someone owns a copy of.
 
     Guarded: if the file holds fewer than `min_ratio` of the cards we already have, something is
     wrong upstream (partial download, format change) and we refuse rather than wipe the table.
@@ -127,7 +127,15 @@ def prune_missing(conn: psycopg.Connection, seen_ids: set[str], min_ratio: float
             f"bulk file has {len(seen_ids)} cards but DB has {existing}; refusing to prune"
         )
     with conn.transaction(), conn.cursor() as cur:
-        cur.execute("DELETE FROM cards WHERE oracle_id <> ALL(%s::uuid[])", (list(seen_ids),))
+        cur.execute(
+            """
+            DELETE FROM cards c WHERE c.oracle_id <> ALL(%s::uuid[])
+              AND NOT EXISTS (
+                SELECT 1 FROM printings p JOIN inventory_items i USING (scryfall_id)
+                WHERE p.oracle_id = c.oracle_id)
+            """,
+            (list(seen_ids),),
+        )
         return cur.rowcount
 
 
@@ -168,6 +176,8 @@ class PrintingStats:
     changed: int = 0  # prices, images, finishes and the like
     unchanged: int = 0
     removed: int = 0  # no longer in the file
+    moved: int = 0  # owned copies moved to a reissued printing (same set and number, new id)
+    kept_owned: int = 0  # gone from the file but someone owns a copy, so kept
     unknown_card: int = 0  # printing of a card that is not in `cards` (skipped)
 
 
@@ -176,9 +186,11 @@ def sync_printings(
 ) -> PrintingStats:
     """Make `printings` match a complete default_cards file, in one transaction.
 
-    Prunes first, so a printing Scryfall renumbered never collides with the unique
-    (set_code, collector_number) index; guarded like card pruning. Rows whose card is not
-    in `cards` are counted and skipped. Unchanged rows are never rewritten.
+    Upserts, then moves owned copies off printings Scryfall reissued under a new id (same
+    set and number), then deletes printings gone from the file unless someone owns one; the
+    deferred (set_code, collector_number) constraint is checked at commit. Guarded like card
+    pruning. Rows whose card is not in `cards` are counted and skipped. Unchanged rows are
+    never rewritten.
     """
     stats = PrintingStats(seen=len(rows))
     with conn.cursor() as cur:
@@ -201,12 +213,6 @@ def sync_printings(
             " WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.oracle_id = i.oracle_id)"
         )
         stats.unknown_card = cur.rowcount
-        cur.execute(
-            "DELETE FROM printings p"
-            " WHERE NOT EXISTS (SELECT 1 FROM incoming_printings i"
-            " WHERE i.scryfall_id = p.scryfall_id)"
-        )
-        stats.removed = cur.rowcount
         changed = ", ".join(f"{c} = EXCLUDED.{c}" for c in _UPDATABLE)
         old = ", ".join(f"printings.{c}" for c in _UPDATABLE)
         new = ", ".join(f"EXCLUDED.{c}" for c in _UPDATABLE)
@@ -224,6 +230,33 @@ def sync_printings(
                 stats.inserted += 1
             else:
                 stats.changed += 1
+        cur.execute(
+            """
+            UPDATE inventory_items ii SET scryfall_id = new.scryfall_id, updated_at = now()
+            FROM printings old
+            JOIN incoming_printings new
+              ON new.set_code = old.set_code AND new.collector_number = old.collector_number
+            WHERE ii.scryfall_id = old.scryfall_id AND old.scryfall_id <> new.scryfall_id
+              AND NOT EXISTS (SELECT 1 FROM incoming_printings i
+                              WHERE i.scryfall_id = old.scryfall_id)
+            """
+        )
+        stats.moved = cur.rowcount
+        cur.execute(
+            """
+            DELETE FROM printings p
+            WHERE NOT EXISTS (SELECT 1 FROM incoming_printings i
+                              WHERE i.scryfall_id = p.scryfall_id)
+              AND NOT EXISTS (SELECT 1 FROM inventory_items ii
+                              WHERE ii.scryfall_id = p.scryfall_id)
+            """
+        )
+        stats.removed = cur.rowcount
+        cur.execute(
+            "SELECT count(*) FROM printings p WHERE NOT EXISTS"
+            " (SELECT 1 FROM incoming_printings i WHERE i.scryfall_id = p.scryfall_id)"
+        )
+        stats.kept_owned = cur.fetchone()[0]
     stats.unchanged = stats.seen - stats.unknown_card - stats.inserted - stats.changed
     return stats
 
