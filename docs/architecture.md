@@ -19,7 +19,7 @@ that retired design; nothing in it reflects the current system.
 - [x] Phase 1: `scripts/ingest_scryfall.py` (delta ingestion + embeddings), 28 tests passing; live run verified 2026-12-14 (35,056 cards, ~6s without embeddings, 71 MB table)
 - [ ] Phase 2: `search_cards` service + `core/validator.py`
   - [x] `core/decklist_parser.py` + `core/validator.py` + `services/deck_validation.py`;
-    108 tests passing, smoke-tested against the live DB 2026-12-15
+    166 tests passing plus 13 live-data tests (`--live`), 98% coverage, 2026-12-15
   - [ ] `search_cards` service
 - [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own key
   (bring-your-own-key, either provider), with the launch checklist below built in, not bolted on
@@ -199,6 +199,10 @@ Data quirks seen in the live file (relevant to Phase 2):
   the validator rejects them. Empty `mana_cost` does NOT identify them: front-face meld lands
   (Hanweir Battlements, Argoth) have none either. A meld result is `layout = 'meld'` with no
   "meld" in its oracle text (fronts explain the meld; results do not).
+- Face names collide with real cards: `prepare`-layout cards (Dec 2026) carry a classic spell
+  as their second face ("Emeritus of Conflict // Lightning Bolt", "Harmonized Trio //
+  Brainstorm", 20+ staples). Name resolution must prefer a full-name match over a face match,
+  or every deck with Lightning Bolt comes back "ambiguous".
 
 ### Search rules (Phase 2)
 
@@ -222,7 +226,8 @@ Pipeline (`services/deck_validation.check_decklist`): `core/decklist_parser` (te
 matches) -> `resolve_entries` (one card per name) -> `validate_deck` (format rules). No user
 key needed, so it runs before any LLM call. Rule details live in the `validator.py` docstring.
 
-- Card existence: exact case-insensitive match on `name` or any `face_names` entry.
+- Card existence: exact case-insensitive match on `name` or any `face_names` entry; a full-name
+  match always beats a face-name match.
 - Several matches: the single format-legal one wins; several legal ones are `ambiguous_name`
   (never guessed); none legal picks the lowest `edhrec_rank`, which then fails legality.
 - Format legality: `legalities[format] in {"legal", "restricted"}`; restricted means max 1 copy.
@@ -293,8 +298,26 @@ uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --re
 #   -> http://localhost:8010/docs is the auto-generated API explorer
 
 cd backend && uv run pytest      # DB tests use <db>_test next to DATABASE_URL; skipped if DB is down
+cd backend && uv run pytest --live   # also checks the real ingested DB (read-only); after ingests
 cd backend && uv run ruff check . ../scripts && uv run ruff format . ../scripts
 ```
+
+Test suites (`backend/tests/`):
+
+| File | Covers | Needs |
+|---|---|---|
+| `test_scryfall_mapping.py` | field mapping, hashing, skip rules | nothing |
+| `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
+| `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
+| `test_embeddings.py` | Gemini batching, normalization, retry and backoff (fake client) | nothing |
+| `test_ingest_db.py` | upsert, pruning, price pass, embedding backlog | test DB |
+| `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP | test DB |
+| `test_deck_validation_db.py` | name lookup SQL, parse -> resolve -> validate | test DB |
+| `test_api.py` | every `/api/cards` filter, sort, page, 422, injection, `/health`, `/` | test DB |
+| `test_live_data.py` | our assumptions hold on real Scryfall data (meld, basics, names) | `--live` |
+
+A `--live` failure after an ingest usually means Scryfall's data changed shape (as the
+`prepare` layout did); fix the code, then add a hand-built unit test for the new case.
 
 `scripts/` puts `backend/` on `sys.path` itself: on macOS the `.venv` can get the hidden file
 flag and Python 3.13+ silently skips hidden `.pth` files, which breaks uv's editable install.
