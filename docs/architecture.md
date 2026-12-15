@@ -27,9 +27,12 @@ that retired design; nothing in it reflects the current system.
   (bring-your-own-key), with the launch checklist below built in, not bolted on
   - [x] 3a: key handling (`services/llm/client.py`), rate limits and HTTPS rule
     (`api/limits.py`), free `POST /deck/validate`, `POST /deck/analyze` audit with cache;
-    `ANTHROPIC_API_KEY` removed from config. 232 tests + 20 live, 2026-12-15. Not yet run
-    against the real Anthropic API (needs a key; every Claude call in tests is faked at HTTP)
-  - [ ] 3b: `POST /deck/suggest` agent (`search_cards` tool loop, deckbuilding tier)
+    `ANTHROPIC_API_KEY` removed from config. 232 tests + 20 live, 2026-12-15
+  - [x] 3b: `POST /deck/suggest` agent (`services/llm/agent.py`, deckbuilding tier) with
+    server-enforced search filters and validator re-checks (`services/suggestion_check.py`).
+    252 tests + 20 live, 2026-12-15
+  - [ ] Run both AI routes once against the real Anthropic API with a real Anthropic key (every
+    Claude call in the tests is faked at the HTTP layer)
 - [ ] Phase 4: accounts + inventory (hosted auth, `printings` and `inventory_items` tables,
   inventory API, CSV/Excel import); see "Accounts and inventory" below. Needs no AI key, so it
   is part of the free tier every user gets
@@ -63,10 +66,11 @@ that retired design; nothing in it reflects the current system.
 **User key handling.** We hold other people's keys for a few seconds per request; treat them
 like passwords.
 
-- [ ] **Never stored**: no DB column, cache, session, analytics, or background job ever receives
-  a user key. It lives in a local variable for the duration of one request. *Done for
-  `/deck/analyze`: the key goes header -> `read_provider_key` -> `make_client` and nowhere
-  else; the audit cache holds results only. Recheck when 3b adds `/deck/suggest`.*
+- [x] **Never stored**: no DB column, cache, session, analytics, or background job ever receives
+  a user key. It lives in a local variable for the duration of one request. *Both AI routes:
+  the key goes header -> `read_provider_key` -> `make_client` and nowhere else; the client
+  is closed in `finally`; the audit cache holds results only; the agent's search closure
+  never sees the key. Any new AI route must keep this shape.*
 - [x] **Never logged**: scrub `X-Provider-Key` from access logs, error responses, exception
   traces, and error-reporting payloads. A test sends a request with a sentinel key, forces
   success and failure paths, and asserts the sentinel appears in no captured log output.
@@ -91,15 +95,19 @@ like passwords.
 
 **Limits that protect the user's money and our server.**
 
-- [ ] **Request size limits**: reject decklists over 250 lines and goal text over 500 characters
+- [x] **Request size limits**: reject decklists over 250 lines and goal text over 500 characters
   before any LLM call; cap the agent's `search_cards` tool loop at a fixed number of iterations
   and `max_tokens` per request, so one request has a bounded cost on the user's key.
-  *Done for decklists (250 lines, 20,000 characters) and the audit (`max_tokens` 16,000);
-  goal text and the tool-loop cap come with 3b.*
-- [ ] **Cheap paths first**: parse and validate the deck before calling any model, so malformed
+  *Proof: decklists 250 lines / 20,000 characters, goal 500 characters, budget >= 0, all
+  422 before any call (`test_rejected_before_any_call`, `test_size_limits_reject_without_echoing_input`);
+  `max_tokens` 16,000 per call; the agent makes at most 8 calls, the last with tools
+  forbidden (`test_tool_loop_is_capped_and_ends_with_a_forced_answer`). Worst case per
+  `/deck/suggest`: one Sonnet audit (skipped when cached) plus 8 Opus calls.*
+- [x] **Cheap paths first**: parse and validate the deck before calling any model, so malformed
   input never costs anything; cache audits by deck hash so repeat requests are free.
-  *Done for `/deck/analyze` (`test_invalid_deck_is_422_without_a_call`,
-  `test_repeat_audit_is_served_from_cache`); 3b must reuse it.*
+  *Proof: both AI routes validate first (`test_invalid_deck_is_422_without_a_call`,
+  `test_rejected_before_any_call`); audits are cached and `/deck/suggest` reuses a cached
+  audit (`test_repeat_audit_is_served_from_cache`, `test_cached_audit_is_reused`).*
 
 **Limits that protect our server.**
 
@@ -165,6 +173,7 @@ Request flow for `/deck/suggest`:
 |---|---|---|---|
 | `POST /deck/validate` | none | free | parse, resolve, validate; returns cards, issues, parse errors, stats |
 | `POST /deck/analyze` | `X-Provider-Key` | ai | the above, then a Claude audit (simple tier), cached |
+| `POST /deck/suggest` | `X-Provider-Key` | ai | audit (cached or fresh), then the upgrade agent (deckbuilding tier), then validator re-checks |
 | `GET /api/cards` | none | free | dev card browser listing (replaced in Phase 5) |
 
 Body for both deck routes: `{"decklist": "...", "format": "commander"}` (max 250 lines,
@@ -179,6 +188,27 @@ validated with Pydantic. Card names in its answer that are not in the deck are d
 returned in `dropped_card_names`. The cache key is a hash of the deck's
 (section, oracle_id, quantity) rows plus format, model and `PROMPT_VERSION` (bump it when
 the prompt or schema changes); in memory, LRU 512, 24 hours.
+
+The upgrade agent (`services/llm/agent.py`, `POST /deck/suggest`): body adds `goal` (max 500
+characters) and `max_price_per_card` (USD). Claude (deckbuilding tier, effort `high`) gets
+the deck, the audit and the goal, plus one tool, `search_cards`. Claude chooses only the
+keywords, a type, a mana value cap, the sort and up to 20 results; the route fixes the
+format, the commander's color identity, the budget, and "not already in the deck", so no
+result can break them. A manual loop, at most 8 calls: the 7th call's tool results are
+followed by a mid-conversation system message, and the 8th call sets `tool_choice: none`,
+so the loop always ends. History is append-only (assistant turns are passed back exactly as
+returned, thinking blocks included) and top-level `cache_control` caches the growing
+prefix, so later rounds reread the deck at cache prices. The final answer is structured
+JSON (`{"add", "cut", "reason"}`) parsed with Pydantic.
+
+Then `services/suggestion_check.py` re-checks it (no LLM): cuts must be main-deck cards with
+enough copies (never the commander or companion); adds must resolve to exactly one real
+card, not already in a singleton deck, within budget; then the changed deck is validated
+and any add the validator objects to (legality, color identity, copy limits, meld) is
+dropped, repeating until none is at fault. Every drop is returned in `dropped` with its
+reason. Problems no single add caused (deck size when adds and cuts do not balance) stay in
+`resulting_deck.issues`; the deck is reported invalid, never patched. Each add also says
+`found_by_search` (whether a search actually returned it).
 
 Errors: Claude failures become `ClaudeFailure` with a fixed message (401 key rejected, 402
 out of credit, 403 model not allowed, 429 Anthropic rate limit with `Retry-After`, 422
@@ -432,6 +462,8 @@ Test suites (`backend/tests/`):
 | `test_config.py` | Claude model tiers: defaults and per-tier env overrides | nothing |
 | `test_audit.py` | audit stats, deck hash, card-name cleaning, cache LRU and expiry | nothing |
 | `test_limits.py` | rate-limit windows, buckets, memory sweep | nothing |
+| `test_suggestion_check.py` | every rule for suggested adds and cuts, budget, validator re-check loop | nothing |
+| `test_suggest_api.py` | `/deck/suggest` end to end: real searches with server filters, loop cap and forced final round, bad tool calls, audit reuse, failures, sentinel key | test DB |
 | `test_deck_api.py` | `/deck/validate`, `/deck/analyze` with Anthropic faked at HTTP: key rules, no fallback, sentinel never logged, every failure mapping, limits, HTTPS | test DB |
 | `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
 | `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |

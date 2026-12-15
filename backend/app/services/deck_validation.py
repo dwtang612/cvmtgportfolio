@@ -30,7 +30,7 @@ from app.core.validator import (
 LOOKUP_SQL = """
     SELECT oracle_id::text, name, face_names, layout, type_line,
            coalesce(oracle_text, '') AS oracle_text, color_identity, legalities, edhrec_rank,
-           coalesce(mana_cost, '') AS mana_cost, cmc
+           coalesce(mana_cost, '') AS mana_cost, cmc, prices_usd
     FROM cards
     WHERE lower(name) = ANY(%(keys)s)
        OR EXISTS (SELECT 1 FROM unnest(face_names) AS f WHERE lower(f) = ANY(%(keys)s))
@@ -68,6 +68,7 @@ def lookup_cards(conn: psycopg.Connection, names: Iterable[str]) -> list[CardInf
             edhrec_rank=r["edhrec_rank"],
             mana_cost=r["mana_cost"],
             cmc=float(r["cmc"] or 0),
+            price_usd=float(r["prices_usd"]) if r["prices_usd"] is not None else None,
         )
         for r in rows
     ]
