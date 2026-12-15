@@ -19,10 +19,13 @@ Format rules:
     - Legality: legalities[format] must be "legal" or "restricted"; restricted means one copy.
     - Meld results (Brisela, Urza, Planeswalker...) are not deckable on their own.
     - Commander-style formats (`SINGLETON_FORMATS`): exact deck size including the
-      commander(s); singleton; one commander, or two that can pair (Partner, Friends forever,
-      Choose a Background + a Background, Doctor's companion + a Time Lord Doctor); every card's
-      color identity within the commanders' combined identity. The companion sits outside the
-      deck but must match the identity. Sideboard entries are reported, not counted.
+      commander(s); singleton; the commander is a legendary creature, a legendary Vehicle or
+      Spacecraft with a power/toughness box (rule 903.3 since Edge of Eternities), or a card
+      that says it can be your commander; one commander, or two that can pair (Partner,
+      Friends forever, Choose a Background + a Background, Doctor's companion + a Time Lord
+      Doctor); every card's color identity within the commanders' combined identity. The
+      companion sits outside the deck but must match the identity. Sideboard entries are
+      reported, not counted.
     - Constructed (`CONSTRUCTED_FORMATS`): at least 60 main deck cards, at most 15 sideboard
       cards (a companion counts as one), at most 4 copies of a card across main and sideboard.
     - Copy limits never apply to basic lands or to cards that say "A deck can have any number
@@ -86,6 +89,9 @@ class CardInfo:
     mana_cost: str = ""  # for deck stats and AI context; validation ignores both
     cmc: float = 0.0
     price_usd: float | None = None  # cheapest paper printing; for budget checks
+    # front face's printed power/toughness (text: "*" and "1+*" exist); None when it has no box
+    power: str | None = None
+    toughness: str | None = None
 
     def legality(self, fmt: str) -> str:
         return self.legalities.get(fmt, "not_legal")
@@ -318,6 +324,7 @@ def _commander_issues(commanders: list[CardInfo], fmt: str) -> list[Issue]:
             "commander_not_eligible",
             f"{card.name} cannot be a commander (it must be a legendary creature"
             + (" or planeswalker" if fmt in PLANESWALKER_COMMANDER_FORMATS else "")
+            + ", a legendary Vehicle or Spacecraft with power and toughness"
             + ", or say it can be your commander).",
             card.name,
         )
@@ -339,6 +346,15 @@ def _commander_issues(commanders: list[CardInfo], fmt: str) -> list[Issue]:
 def _can_be_commander(card: CardInfo, fmt: str, paired: bool) -> bool:
     front = card.front_type_line
     if "Legendary" in front and "Creature" in front:
+        return True
+    # Since Edge of Eternities (rule 903.3): a legendary Vehicle or Spacecraft, but only one
+    # with a power/toughness box. Deep Space 9 and The Eternity Elevator have none.
+    if (
+        "Legendary" in front
+        and ("Vehicle" in front or "Spacecraft" in front)
+        and card.power is not None
+        and card.toughness is not None
+    ):
         return True
     if fmt in PLANESWALKER_COMMANDER_FORMATS and "Legendary" in front and "Planeswalker" in front:
         return True
