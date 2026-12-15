@@ -37,6 +37,10 @@ class Settings:
     trusted_client_ip_header: str | None
     # Reject AI requests that did not arrive over HTTPS (on in production; off for localhost).
     require_https: bool
+    # Supabase project URL (https://<ref>.supabase.co), for checking sign-in tokens (Phase 4).
+    # Not a secret: tokens are checked against the project's public keys. Unset means
+    # signed-in routes answer 503, so nothing else breaks without it.
+    supabase_url: str | None
 
 
 def _int(name: str, default: int) -> int:
@@ -54,4 +58,5 @@ def get_settings() -> Settings:
         free_rate_limit_per_minute=_int("FREE_RATE_LIMIT_PER_MINUTE", 120),
         trusted_client_ip_header=(os.getenv("TRUSTED_CLIENT_IP_HEADER") or "").lower() or None,
         require_https=os.getenv("REQUIRE_HTTPS", "").lower() in {"1", "true", "yes"},
+        supabase_url=(os.getenv("SUPABASE_URL") or "").strip().rstrip("/") or None,
     )

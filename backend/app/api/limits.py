@@ -92,10 +92,10 @@ def ai_rate_limit(request: Request) -> None:
 
 
 def require_https(request: Request) -> None:
-    """Refuse AI requests over plain HTTP when REQUIRE_HTTPS is on, before reading the key.
+    """Refuse plain HTTP when REQUIRE_HTTPS is on, before reading a key or sign-in token.
 
     Behind a TLS-terminating proxy, run uvicorn with --proxy-headers (and the host's
     --forwarded-allow-ips) so `request.url.scheme` reflects the original scheme.
     """
     if get_settings().require_https and request.url.scheme != "https":
-        raise HTTPException(400, "AI requests must use HTTPS.")
+        raise HTTPException(400, "This request must use HTTPS.")
