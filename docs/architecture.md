@@ -24,16 +24,23 @@ that retired design; nothing in it reflects the current system.
     166 tests plus 13 live-data tests, 98% coverage at the time, 2026-12-15
   - [x] `services/search.py` `search_cards` (Postgres full-text search, no key); 40 tests
     plus live search checks, under 0.5 s on the full table, 2026-12-15
-- [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own Anthropic key
-  (bring-your-own-key), with the launch checklist below built in, not bolted on
+- [x] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own Anthropic key
+  (bring-your-own-key), with the launch checklist below built in, not bolted on; closed
+  2026-12-15: 267 tests passing plus 21 live-data tests, ruff clean, both routes verified
+  against the real Anthropic API
   - [x] 3a: key handling (`services/llm/client.py`), rate limits and HTTPS rule
     (`api/limits.py`), free `POST /deck/validate`, `POST /deck/analyze` audit with cache;
     `ANTHROPIC_API_KEY` removed from config. 232 tests + 20 live, 2026-12-15
   - [x] 3b: `POST /deck/suggest` agent (`services/llm/agent.py`, deckbuilding tier) with
     server-enforced search filters and validator re-checks (`services/suggestion_check.py`).
     252 tests + 20 live, 2026-12-15
-  - [ ] Run both AI routes once against the real Anthropic API with a real Anthropic key (every
-    Claude call in the tests is faked at the HTTP layer)
+  - [x] Live run with a real Anthropic key, 2026-12-15, on a 100-card five-color Infinite Guideline
+    Station deck: `/deck/analyze` on Sonnet 5.5 returned a full audit with no dropped card
+    names; `/deck/suggest` on Opus 5.5 reused the cached audit, made 4 model calls and 7
+    searches, and proposed 10 adds (all found by search, all under the $10 budget) and 10
+    cuts; nothing dropped, resulting deck valid at 100 cards. The live run also surfaced two
+    validator gaps, both fixed first: legendary Spacecraft as commanders, and Secret Lair
+    alternate names (e.g. "Man-Thing, Marsh Protector") not resolving (see Known gaps)
 - [ ] Phase 4: accounts + inventory (hosted auth, `printings` and `inventory_items` tables,
   inventory API, CSV/Excel import); see "Accounts and inventory" below. Needs no AI key, so it
   is part of the free tier every user gets
@@ -368,7 +375,10 @@ key needed, so it runs before any LLM call. Rule details live in the `validator.
   other code makes the deck invalid.
 - Known gaps: "Partner with <name>" is treated as plain Partner; Pauper Commander,
   Oathbreaker, Gladiator unsupported; names match exactly (no accent folding: "Nazgul" does
-  not find Nazgûl).
+  not find Nazgûl); Universes Beyond alternate names printed on some Secret Lair cards
+  ("Man-Thing, Marsh Protector" for Bristly Bill, Spine Sower) are not stored, so they do not
+  resolve (Scryfall's `flavor_name` would fix it); Markdown decklists (`**Heading**` lines,
+  code fences) are not understood, and a blank line starts the sideboard, as in MTGA exports.
 
 ### Accounts and inventory (Phase 4)
 
