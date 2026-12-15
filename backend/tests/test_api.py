@@ -120,7 +120,6 @@ def test_card_shape(client):
     assert sol["legal_in"] == ["commander", "vintage"]  # restricted still counts as playable
     assert sol["price_usd"] == 1.49
     assert sol["cmc"] == 1.0
-    assert sol["embedded"] is False
     assert len(delver["images"]) == 2 and len(delver["thumbs"]) == 2  # one per face
     assert cards[FIRE]["price_usd"] is None
 
@@ -135,5 +134,4 @@ def test_sql_injection_in_filters_is_inert(client):
 def test_stats(client):
     stats = client.get("/api/cards/stats").json()
     assert stats["cards"] == 3
-    assert stats["embedded"] == 0
     assert stats["last_sync"] is None

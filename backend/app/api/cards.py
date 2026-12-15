@@ -1,4 +1,4 @@
-"""Read-only card browsing. Plain SQL filters only; vector search arrives in Phase 2."""
+"""Read-only card browsing for the dev page: plain SQL filters (no ranking by text)."""
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def list_cards(
     sql = f"""
         SELECT oracle_id::text, name, layout, mana_cost, cmc, type_line, oracle_text,
                color_identity, legalities, game_changer, edhrec_rank, prices_usd,
-               image_uris, scryfall_uri, embedding IS NOT NULL AS embedded,
+               image_uris, scryfall_uri,
                count(*) OVER () AS total
         FROM cards {where_sql}
         ORDER BY {SORTS[sort]}
@@ -102,7 +102,6 @@ def stats() -> dict[str, Any]:
         row = conn.execute(
             """
             SELECT count(*) AS cards,
-                   count(*) FILTER (WHERE embedding IS NOT NULL) AS embedded,
                    (SELECT max(finished_at) FROM sync_runs WHERE status = 'success') AS last_sync
             FROM cards
             """
@@ -130,5 +129,4 @@ def _shape(r: dict[str, Any]) -> dict[str, Any]:
         "thumbs": [f.get("small") or f.get("normal") for f in faces if f],
         "images": [f.get("normal") or f.get("small") for f in faces if f],
         "scryfall_uri": r["scryfall_uri"],
-        "embedded": r["embedded"],
     }

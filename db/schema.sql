@@ -1,8 +1,7 @@
 -- MTG AI Deckbuilder schema
 -- Loaded automatically by docker-compose on first boot (docker-entrypoint-initdb.d).
 -- Idempotent: safe to re-run against an existing database (Supabase/Neon).
-
-CREATE EXTENSION IF NOT EXISTS vector;
+-- Plain Postgres 17: no extensions needed.
 
 -- ---------------------------------------------------------------
 -- cards: one row per Oracle card (Scryfall oracle_cards bulk file).
@@ -33,13 +32,10 @@ CREATE TABLE IF NOT EXISTS cards (
     image_uris       JSONB,                         -- {"small","normal","large","art_crop"} or {"faces":[{...},{...}]}
     scryfall_uri     TEXT,
 
-    -- Delta detection. content_hash covers ONLY the text that feeds the
-    -- embedding (name, mana_cost, type_line, oracle_text, faces). Prices and
-    -- legalities change daily; hashing them would re-embed the whole DB.
+    -- Rules-text change detection: sha256 of name | mana_cost | type_line |
+    -- oracle_text only. Prices and legalities change daily and are excluded, so
+    -- a changed hash means errata or a reprinted text (e.g. to invalidate caches).
     content_hash     CHAR(64)    NOT NULL,
-    embedding        vector(768),
-    embedding_model  TEXT,                          -- which model produced the vector
-    embedded_at      TIMESTAMPTZ,
 
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -49,19 +45,45 @@ CREATE TABLE IF NOT EXISTS cards (
 CREATE INDEX IF NOT EXISTS cards_name_lower_idx ON cards (lower(name));
 CREATE INDEX IF NOT EXISTS cards_face_names_idx ON cards USING GIN (face_names);
 
--- Pre-filters applied BEFORE vector similarity.
+-- Filters for card search (format, color identity, mana value, price).
 CREATE INDEX IF NOT EXISTS cards_color_identity_idx ON cards USING GIN (color_identity); -- supports <@ (subset)
 CREATE INDEX IF NOT EXISTS cards_legalities_idx     ON cards USING GIN (legalities jsonb_path_ops); -- supports @>
 CREATE INDEX IF NOT EXISTS cards_cmc_idx            ON cards (cmc);
 CREATE INDEX IF NOT EXISTS cards_prices_usd_idx     ON cards (prices_usd);
 
--- Rows still waiting for an embedding (cheap scan for the ingestion job).
-CREATE INDEX IF NOT EXISTS cards_needs_embedding_idx ON cards (oracle_id) WHERE embedding IS NULL;
+-- Full-text search (search_cards). Postgres's 'english' setup drops stop words such as
+-- all, each, you, not, other, which carry the meaning in Magic ("destroy ALL creatures" vs
+-- "destroy TARGET creature", "EACH opponent", "you control", "can't"). mtg_english keeps
+-- English stemming (creatures ~ creature) and drops no words.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_ts_dict WHERE dictname = 'english_stem_all_words') THEN
+        CREATE TEXT SEARCH DICTIONARY english_stem_all_words (TEMPLATE = snowball, LANGUAGE = english);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'mtg_english') THEN
+        CREATE TEXT SEARCH CONFIGURATION mtg_english (COPY = english);
+        ALTER TEXT SEARCH CONFIGURATION mtg_english
+            ALTER MAPPING FOR asciiword, asciihword, hword_asciipart, word, hword, hword_part
+            WITH english_stem_all_words;
+    END IF;
+END
+$$;
 
--- ANN index, cosine distance (<=>). With ~30k rows an exact scan after
--- filtering is also fast; HNSW matters once filters are loose.
-CREATE INDEX IF NOT EXISTS cards_embedding_hnsw_idx
-    ON cards USING hnsw (embedding vector_cosine_ops);
+-- Generated, so Postgres keeps it in step with the text on every insert/update.
+-- Weights rank name hits over type line over rules text.
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS search_tsv tsvector GENERATED ALWAYS AS (
+    setweight(to_tsvector('mtg_english', name), 'A')
+    || setweight(to_tsvector('mtg_english', type_line), 'B')
+    || setweight(to_tsvector('mtg_english', coalesce(oracle_text, '')), 'C')
+) STORED;
+CREATE INDEX IF NOT EXISTS cards_search_tsv_idx ON cards USING GIN (search_tsv);
+
+-- Removed Dec 2026 with Gemini embeddings (Claude BYOK is the only AI; search is
+-- full-text). Dropping the columns also drops their indexes.
+ALTER TABLE cards DROP COLUMN IF EXISTS embedding;
+ALTER TABLE cards DROP COLUMN IF EXISTS embedding_model;
+ALTER TABLE cards DROP COLUMN IF EXISTS embedded_at;
+DROP EXTENSION IF EXISTS vector;
 
 -- Keep updated_at honest on every upsert.
 CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger AS $$
@@ -87,11 +109,11 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     bulk_updated_at  TIMESTAMPTZ,                -- Scryfall's updated_at for the file we pulled
     cards_seen       INTEGER     NOT NULL DEFAULT 0,
     cards_inserted   INTEGER     NOT NULL DEFAULT 0,
-    cards_updated    INTEGER     NOT NULL DEFAULT 0,  -- content_hash changed (re-embedded)
-    cards_embedded   INTEGER     NOT NULL DEFAULT 0,
+    cards_updated    INTEGER     NOT NULL DEFAULT 0,  -- content_hash changed (rules text)
     cards_removed    INTEGER     NOT NULL DEFAULT 0,  -- pruned: gone from the bulk file
     error            TEXT
 );
 
 -- Columns added after first release (CREATE TABLE IF NOT EXISTS will not add them).
 ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS cards_removed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_runs DROP COLUMN IF EXISTS cards_embedded;
