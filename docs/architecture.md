@@ -38,6 +38,9 @@ that retired design; nothing in it reflects the current system.
   is part of the free tier every user gets
 - [ ] Phase 5: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
 - [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync
+- [ ] Phase 7: hosted MCP server at `/mcp`, so players connect our card data and validator to
+  their own Claude app with one URL; see "Hosted MCP server" below. Public tools need only a
+  deployed backend; the collection tools need Phase 4
 
 ### Launch decisions (2026-12-15)
 
@@ -60,6 +63,11 @@ that retired design; nothing in it reflects the current system.
   never put a key of ours behind the AI features, so users without a key get everything else.
 - **Accounts + inventory are Phase 4**, after the AI endpoints and before the frontend, so v1
   launches with them. Design in "Accounts and inventory" below.
+- **Bring your own Claude app (decided 2026-12-15).** Besides BYOK in our site, players can
+  connect a hosted MCP server to the Claude they already use (claude.ai, the desktop app,
+  Claude Code). Their Claude does the thinking on their own plan; our server only answers
+  database and validator queries, so it costs us no AI and the player no API key. Nobody
+  downloads or runs our code. Phase 7.
 
 ### Launch checklist (blocks going public)
 
@@ -398,6 +406,54 @@ CREATE TABLE inventory_items (
   number when the file has them; unresolved rows are reported, never guessed.
 - Decks saved in `localStorage` are offered for import on first sign-in.
 
+### Hosted MCP server (Phase 7)
+
+A remote MCP server (Streamable HTTP transport) mounted at `/mcp` on the same FastAPI app,
+built with the official `mcp` Python SDK in stateless mode. A player adds the URL as a custom
+connector in their Claude app; nothing is installed on their machine. A local (stdio) server
+is out of scope: it would make every player clone the repo and run Python.
+
+**It never calls Claude and never sees a key.** No `X-Provider-Key`, no `services/llm/` import;
+the player's Claude app is the model. The tools are thin wrappers over services that already
+exist, so the web API and MCP share one implementation and one test suite of rules.
+
+Tools (read-only; JSON results; same input limits as the deck routes):
+
+| Tool | Wraps | Auth |
+|---|---|---|
+| `search_cards` | `services/search.py`; format, identity, budget and exclusions are arguments here, since there is no server-side deck | none |
+| `get_cards` | `lookup_cards` + `resolve_entries`: exact names to oracle text, legality, price | none |
+| `check_deck` | `check_decklist`: parse, resolve, validate, stats | none |
+| `check_changes` | `check_suggestions` (no LLM): a deck plus proposed adds and cuts; returns what passes, what is dropped and why, and the resulting deck's issues | none |
+| `get_my_decks`, `get_my_collection` | Phase 4 tables, filtered by the user ID from the verified token | OAuth |
+
+**The guarantee changes.** In our own app the server checks every suggestion before the player
+sees it. Here the player's Claude writes the final answer and we cannot force a check on it, so
+"never invents cards" becomes a strong habit, not a guarantee. Mitigations: the server's
+instructions and every tool description say to propose changes only through `check_changes`
+and to name only cards our tools returned; `check_changes` results are written to be quoted
+as-is. The site keeps the hard guarantee; the docs for the connector say so plainly.
+
+**Rate limits are not per IP here.** Custom connector traffic from claude.ai arrives from
+Anthropic's servers, not the player's machine, so a per-IP limit would throttle every player
+together. Public tools get a generous global ceiling plus a per-MCP-session limit; the
+personal tools limit per authenticated user. Revisit once real traffic shapes are known.
+
+**Auth for personal tools** follows the MCP authorization spec (OAuth 2.1): the server
+publishes protected-resource metadata pointing at our auth provider (Phase 4), and the
+player's Claude app runs the sign-in. The user-ID-from-token-only rule applies unchanged.
+Until Phase 4 ships, only the public tools exist.
+
+Open questions for build time:
+- Which Claude plans allow custom connectors, and any review step for listing in a
+  connector directory; check Anthropic's current docs, not memory.
+- Whether the auth provider chosen in Phase 4 can act as the OAuth authorization server
+  for MCP directly, or needs a thin adapter.
+
+Launch checklist additions: the endpoint is HTTPS only (same rule as the AI routes); tool
+errors never echo input; a test drives every tool through an in-process MCP client; a
+`--live` test runs `search_cards` and `check_changes` against the real data.
+
 ## Repository layout (target)
 
 ```
@@ -413,7 +469,8 @@ CREATE TABLE inventory_items (
 │   │   ├── db.py            # psycopg3 pool
 │   │   ├── core/validator.py
 │   │   ├── services/        # search_cards, deck_validation, llm/ (Claude on the user's key)
-│   │   └── api/             # deck routes
+│   │   ├── api/             # deck routes
+│   │   └── mcp/             # Phase 7: hosted MCP server, mounted at /mcp
 │   └── tests/               # pytest; fixtures are tiny curated JSON, never bulk dumps
 ├── scripts/ingest_scryfall.py
 ├── frontend/                # Next.js (TS + Tailwind)

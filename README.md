@@ -74,6 +74,7 @@ flowchart LR
 | 4 | Accounts and inventory tracking (free, no AI key): hosted sign-in, per-printing counts, CSV/Excel import | Planned |
 | 5 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel, collection dashboard | Planned |
 | 6 | GitHub Actions daily sync | Planned |
+| 7 | Hosted MCP server: connect our card search and validator to your own Claude app with one URL (no download, no API key) | Planned |
 
 ## Tech stack
 
