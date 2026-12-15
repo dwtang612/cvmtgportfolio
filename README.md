@@ -5,7 +5,7 @@ Claude suggests comes from a database built from Scryfall's bulk data, and every
 passes a deterministic rules validator before you see it.
 
 > Status: **Phases 1 and 2 complete** (data pipeline, search, decklist parsing, validation). AI
-> endpoints and the web UI are next. See [Roadmap](#roadmap).
+> endpoints, accounts with inventory, and the web UI are next. See [Roadmap](#roadmap).
 
 ## Why
 
@@ -62,8 +62,9 @@ flowchart LR
 | 1 | Schema, Scryfall delta ingestion, cheapest-printing prices | Done |
 | 2 | `search_cards` (full-text search + SQL filters), decklist parser, deck validator | Done |
 | 3 | `POST /deck/analyze` and `POST /deck/suggest` (tool calling) on the user's own Anthropic key | Planned |
-| 4 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel | Planned |
-| 5 | GitHub Actions daily sync | Planned |
+| 4 | Accounts and inventory tracking (free, no AI key): hosted sign-in, per-printing counts, CSV/Excel import | Planned |
+| 5 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel, collection dashboard | Planned |
+| 6 | GitHub Actions daily sync | Planned |
 
 ## Tech stack
 
@@ -72,7 +73,7 @@ flowchart LR
 | API | Python 3.13, FastAPI, psycopg 3 |
 | Database | PostgreSQL 17 (full-text search with a Magic-aware text config) |
 | Audits, deckbuilding agent | Anthropic Claude on the user's own key (tool calling, structured JSON output) |
-| Frontend | Next.js + TypeScript + Tailwind (Phase 4) |
+| Frontend | Next.js + TypeScript + Tailwind (Phase 5) |
 | Tooling | uv, ruff, pytest, Docker Compose, GitHub Actions |
 
 ## Run it locally
