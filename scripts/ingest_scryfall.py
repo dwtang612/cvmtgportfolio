@@ -48,7 +48,7 @@ BULK_TYPE = "oracle_cards"
 PRICES_BULK_TYPE = "default_cards"  # every printing; used only to find the cheapest copy
 # Scryfall asks every client to identify itself and to accept JSON.
 SCRYFALL_HEADERS = {
-    "User-Agent": "mtg_deckbuilder/0.1 (+https://github.com/dwtang612/cvmtgportfolio)",
+    "User-Agent": "mtg_deckbuilder/0.1 (+https://github.com/dwtang612/mtg_deckbuilder)",
     "Accept": "application/json",
 }
 UPSERT_BATCH = 1000
