@@ -25,12 +25,15 @@ that retired design; nothing in it reflects the current system.
     search checks on all 35,056 cards; 186 tests + 20 live, 2026-12-15
 - [ ] Phase 3: `POST /deck/analyze` and `POST /deck/suggest` on the user's own Anthropic key
   (bring-your-own-key), with the launch checklist below built in, not bolted on
-- [ ] Phase 4: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
-- [ ] Phase 5: `.github/workflows/sync_scryfall.yml` daily sync
+- [ ] Phase 4: accounts + inventory (hosted auth, `printings` and `inventory_items` tables,
+  inventory API, CSV/Excel import); see "Accounts and inventory" below. Needs no AI key, so it
+  is part of the free tier every user gets
+- [ ] Phase 5: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
+- [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync
 
 ### Launch decisions (2026-12-15)
 
-- **v1 has no accounts.** The frontend is a Next.js static export (`output: "export"`) served
+- **Static frontend.** The frontend is a Next.js static export (`output: "export"`) served
   from GitHub Pages; it calls the FastAPI backend on a separate host, with a hosted
   plain Postgres 17. No server components that fetch at request time, no Next API routes.
 - **Claude only, bring your own key (BYOK) (decided 2026-12-15).** Users paste their own
@@ -42,12 +45,13 @@ that retired design; nothing in it reflects the current system.
   card search is Postgres full-text search. Our only running costs are hosting and the DB.
   Backend CORS allows the Pages origin.
 - **Saved decks live in browser `localStorage`** as versioned JSON (`{"version": 1, ...}`)
-  keyed by Scryfall IDs, never by card name, so a later account system can import them.
-- **Later (unscheduled): accounts + inventory.** Login via a hosted auth service (Supabase
-  Auth, Clerk, or Auth0; send tokens in a header, not cross-site cookies), and inventory
-  import from Excel/CSV. Inventory is per printing (set, collector number, finish,
-  condition), so it needs a `printings` table; `cards` today is one row per Oracle card.
-  Import reuses the decklist parser's name resolution.
+  keyed by Scryfall IDs, never by card name, so the account system can import them.
+- **Two tiers (decided 2026-12-15).** Free for everyone: accounts, inventory tracking, the
+  collection dashboard, card search, and deck validation; none of these call an LLM. With
+  their own Anthropic key: AI audits and suggestions (BYOK). There is no free AI tier: we
+  never put a key of ours behind the AI features, so users without a key get everything else.
+- **Accounts + inventory are Phase 4**, after the AI endpoints and before the frontend, so v1
+  launches with them. Design in "Accounts and inventory" below.
 
 ### Launch checklist (blocks going public)
 
@@ -84,6 +88,15 @@ like passwords.
   the server, not a bill. In-memory counters are fine while the backend is a single instance;
   use a shared store (e.g. Redis) before scaling out. Behind a proxy, read the client IP from
   the host's trusted forwarding header, never a client-supplied one.
+
+**Account data (Phase 4).**
+
+- [ ] **User ID from the token only**: every inventory query filters on the user ID read from
+  the verified JWT, never on one supplied in the request body, query, or path.
+- [ ] **No passwords of ours**: sign-in is the auth provider's; we store no password hashes.
+- [ ] **Delete my account**: one endpoint removes the user's inventory rows and the auth user.
+- [ ] **Backups** enabled on the hosted DB, and a privacy note on the page saying what we keep
+  (email via the auth provider, inventory) and nothing else.
 
 ## AI architecture
 
@@ -252,6 +265,46 @@ key needed, so it runs before any LLM call. Rule details live in the `validator.
   Oathbreaker, Gladiator unsupported; names match exactly (no accent folding: "Nazgul" does
   not find Nazgûl).
 
+### Accounts and inventory (Phase 4)
+
+Auth: a hosted provider (Supabase Auth preferred, since it sits on Postgres; Clerk or Auth0
+also fine). The frontend signs in and sends the provider's JWT in `Authorization: Bearer`;
+FastAPI verifies the signature on every request and takes `user_id` from the token. No
+cross-site cookies (the frontend is on GitHub Pages, the API elsewhere).
+
+Inventory is per printing, so it needs a `printings` table next to `cards` (which stays one
+row per Oracle card):
+
+```sql
+CREATE TABLE printings (
+  scryfall_id      uuid PRIMARY KEY,
+  oracle_id        uuid NOT NULL REFERENCES cards(oracle_id),
+  set_code         text NOT NULL,
+  collector_number text NOT NULL,
+  finishes         text[] NOT NULL,   -- nonfoil, foil, etched
+  prices           jsonb,             -- usd, usd_foil, usd_etched
+  image_uris       jsonb
+);
+
+CREATE TABLE inventory_items (
+  user_id     uuid NOT NULL,          -- from the verified token
+  scryfall_id uuid NOT NULL REFERENCES printings(scryfall_id),
+  finish      text NOT NULL,
+  condition   text NOT NULL DEFAULT 'NM',
+  quantity    int  NOT NULL CHECK (quantity > 0),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, scryfall_id, finish, condition)
+);
+```
+
+- Adding copies is an upsert that increments `quantity`; removing the last copy deletes the row.
+- Per-card totals ("do I own Sol Ring?") join `inventory_items -> printings -> cards`.
+- `printings` is filled by the existing price pass, which already streams `default_cards`
+  (every printing); no new download. Same skip rules as the price pass.
+- CSV/Excel import reuses the decklist parser's name resolution, plus set code and collector
+  number when the file has them; unresolved rows are reported, never guessed.
+- Decks saved in `localStorage` are offered for import on first sign-in.
+
 ## Repository layout (target)
 
 ```
@@ -301,7 +354,7 @@ uv run --project backend python scripts/ingest_scryfall.py       # delta sync + 
 uv run --project backend python scripts/ingest_scryfall.py --force --skip-prices  # cards only
 
 uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
-#   -> http://localhost:8010 is a throwaway card browser (dev tool, replaced by frontend/ in Phase 4)
+#   -> http://localhost:8010 is a throwaway card browser (dev tool, replaced by frontend/ in Phase 5)
 #   -> http://localhost:8010/docs is the auto-generated API explorer
 
 cd backend && uv run pytest      # DB tests use <db>_test next to DATABASE_URL; skipped if DB is down
