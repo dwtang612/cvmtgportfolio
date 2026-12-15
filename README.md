@@ -101,7 +101,8 @@ backend/app/ingest/            Scryfall field mapping (pure) and SQL
 backend/app/services/          Gemini embedder (shared by ingestion and search)
 backend/app/api/               FastAPI routes
 backend/tests/                 pytest suite
-CLAUDE.md                      Architecture notes and conventions
+docs/architecture.md           Architecture, schema, and conventions
+CLAUDE.md                      Instructions for Claude Code sessions
 ```
 
 ## License and data
