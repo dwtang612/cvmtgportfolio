@@ -100,3 +100,16 @@ def ingest_script():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(autouse=True)
+def _fresh_limits_and_caches():
+    """Rate-limit windows and cached audits are process-wide; no test may see another's."""
+    from app.api.limits import limiter
+    from app.services.llm.audit import audit_cache
+
+    limiter.reset()
+    audit_cache.clear()
+    yield
+    limiter.reset()
+    audit_cache.clear()
