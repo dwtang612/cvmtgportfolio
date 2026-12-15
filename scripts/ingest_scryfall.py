@@ -221,13 +221,16 @@ def ingest_printings(conn: psycopg.Connection, path: Path) -> PrintingsResult:
     )
     stats = repo.sync_printings(conn, rows)
     log.info(
-        "printings: %d seen, %d new, %d changed, %d unchanged, %d removed, %d of unknown cards",
+        "printings: %d seen, %d new, %d changed, %d unchanged, %d removed, %d of unknown cards,"
+        " %d owned copies moved to reissued printings, %d owned printings kept",
         stats.seen,
         stats.inserted,
         stats.changed,
         stats.unchanged,
         stats.removed,
         stats.unknown_card,
+        stats.moved,
+        stats.kept_owned,
     )
     return PrintingsResult(changed, stats)
 

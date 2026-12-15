@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.api import account, cards, deck, printings
+from app.api import account, cards, deck, inventory, printings
 from app.db import close_pool, open_pool
 from app.services.llm.client import ClaudeFailure
 
@@ -33,6 +33,7 @@ app.include_router(cards.router)
 app.include_router(deck.router)
 app.include_router(printings.router)
 app.include_router(account.router)
+app.include_router(inventory.router)
 
 
 @app.exception_handler(ClaudeFailure)

@@ -54,7 +54,17 @@ that retired design; nothing in it reflects the current system.
     357 with `--live`; the real project's ES256 key parses and a forged token under its key
     ID is rejected, 2026-12-15. Not yet seen: a genuine token from a real sign-in (comes
     with the Phase 5 frontend, or by hand; see "Sign-in" below). Awaiting review
-  - [ ] 4c: `inventory_items`, the inventory API, delete-my-account, CSV/Excel import
+  - [x] 4c-1: `inventory_items` and the collection API (`services/inventory.py`,
+    `api/inventory.py`); the sync keeps owned printings and moves copies to reissued ones.
+    34 new tests, 367 passing plus 24 live, 2026-12-15; live sync with the deferred
+    set-and-number constraint clean over 101,255 printings; real cards added and listed for
+    a test user. Awaiting review
+  - [x] 4c-2: delete-my-account through one narrow database function, with the backend
+    on a restricted role (decided 2026-12-15, over holding Supabase's secret key: no new
+    secret, and the backend's login cannot read or change Supabase's users). 10 new tests,
+    377 passing plus 24 live, 2026-12-15, against a stand-in for Supabase's auth tables;
+    the real `auth.users` delete is checked at deployment. Awaiting review
+  - [ ] 4c-3: CSV/Excel import
 - [ ] Phase 5: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
 - [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync
 - [ ] Phase 7: hosted MCP server at `/mcp`, so players connect our card data and validator to
@@ -150,15 +160,24 @@ like passwords.
 
 **Account data (Phase 4).**
 
-- [ ] **User ID from the token only**: every inventory query filters on the user ID read from
+- [x] **User ID from the token only**: every inventory query filters on the user ID read from
   the verified JWT, never on one supplied in the request body, query, or path. *4b: signed-in
   routes get the user only through the `current_user` dependency, which reads the verified
   `sub` claim (`test_the_user_id_comes_only_from_the_token` sends a different ID in the
-  query and a cookie). Left: 4c's inventory queries must use it.*
+  query and a cookie). 4c: every collection query in `services/inventory.py` filters on the
+  `user_id` argument, which the routes take from `CurrentUser` only; request bodies forbid
+  extra fields, so a `user_id` in a body is a 422, not ignored. Proof:
+  `test_players_never_see_or_touch_each_others_copies` and
+  `test_deleting_everything_needs_confirmation_and_only_deletes_mine` (both fail when the
+  filter is removed, checked 2026-12-15).*
 - [x] **No passwords of ours**: sign-in is the auth provider's; we store no password hashes.
   *Supabase Auth holds them; our schema has no credential column and the backend needs no
   Supabase secret at all (public keys only).*
 - [ ] **Delete my account**: one endpoint removes the user's inventory rows and the auth user.
+  *Code done (4c-2): `DELETE /api/me?confirm=delete-my-account` calls
+  `app_private.delete_account`, which removes the collection and the Supabase user (its
+  sessions cascade); proof in `test_privileges.py` and `test_account_api.py` against a
+  stand-in auth schema. Left: run it once against the real Supabase project at deployment.*
 - [ ] **Backups** enabled on the hosted DB, and a privacy note on the page saying what we keep
   (email via the auth provider, inventory) and nothing else.
 
@@ -211,6 +230,12 @@ Request flow for `/deck/suggest`:
 | `GET /api/printings?set=C21&number=263` | none | free | one printing by its code (set case-insensitive); 404 if none |
 | `GET /api/cards/{oracle_id}/printings` | none | free | every paper printing of a card, newest first; 404 for an unknown card |
 | `GET /api/me` | Supabase sign-in (`Authorization: Bearer`) | free | the signed-in user's ID and email; 401 without a valid token, 503 if sign-in is not configured |
+| `GET /api/inventory?q=&limit=&offset=` | sign-in | free | your collection by card name, a page at a time (max 500), with totals over all of it: entries, copies, distinct cards, value, unpriced entries |
+| `POST /api/inventory/add` | sign-in | free | add copies: `{scryfall_id}` or `{set, number}`, plus `finish`, `condition`, `language`, `quantity` (1 to 1,000); returns the entry's new count |
+| `POST /api/inventory/remove` | sign-in | free | same body; removing more than you own is 409, reaching 0 deletes the entry |
+| `GET /api/inventory/cards/{oracle_id}` | sign-in | free | every copy you own of one card, across printings |
+| `DELETE /api/inventory?confirm=everything` | sign-in | free | delete your whole collection |
+| `DELETE /api/me?confirm=delete-my-account` | sign-in | free | delete your account: collection and Supabase user; `account_deleted` is false locally, where there is no Supabase user table |
 
 Body for both deck routes: `{"decklist": "...", "format": "commander"}` (max 250 lines,
 20,000 characters). An AI route runs cheapest first: HTTPS check, rate limit, size limits,
@@ -335,7 +360,8 @@ Portable to Supabase/Neon: the schema is idempotent, just run it against their U
 Code map: `backend/app/ingest/scryfall_mapping.py` (pure mapping + hashing),
 `backend/app/ingest/repository.py` (SQL), `scripts/ingest_scryfall.py` (CLI orchestration),
 `backend/app/api/printings.py` (printing lookups), `backend/app/auth.py` (sign-in check),
-`backend/app/api/account.py` (signed-in routes).
+`backend/app/api/account.py` (signed-in routes), `backend/app/services/inventory.py` and
+`backend/app/api/inventory.py` (the collection).
 
 Data quirks seen in the live file (relevant to Phase 2):
 - Names are NOT unique: Un-set variants (Everythingamajig x6) and playtest cards share names with
@@ -447,40 +473,67 @@ row per Oracle card). Built in 4a; `db/schema.sql` has the full definition: `scr
 `finishes`, `usd`, `usd_foil`, `usd_etched`, `image_uris`; unique on
 `(set_code, collector_number)`.
 
-```sql
-CREATE TABLE inventory_items (
-  user_id     uuid NOT NULL,          -- from the verified token
-  scryfall_id uuid NOT NULL REFERENCES printings(scryfall_id) ON DELETE RESTRICT,
-  finish      text NOT NULL,
-  condition   text NOT NULL DEFAULT 'NM',
-  language    text NOT NULL DEFAULT 'en', -- Scryfall language code: en, fr, de, ja, ...
-  quantity    int  NOT NULL CHECK (quantity > 0),
-  updated_at  timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (user_id, scryfall_id, finish, condition, language)
-);
-```
+`inventory_items` (built in 4c-1; `db/schema.sql` has the definition): one row per user,
+printing, finish, condition and language, with `quantity`, `added_at`, `updated_at`. The
+database itself checks every value: finish `nonfoil | foil | etched`, condition
+`NM | LP | MP | HP | DMG`, the language list below, quantity 1 to 100,000. `scryfall_id`
+references `printings` with `ON DELETE RESTRICT`.
 
 - Adding copies is an upsert that increments `quantity`; removing the last copy deletes the row.
+  Removing more than you own is refused (409), never clamped. Adding a finish the printing
+  was never made in (a foil of a nonfoil-only printing) is 422.
+- Limits per player: 20,000 entries and 100,000 copies per entry (`MAX_ROWS_PER_USER`,
+  `MAX_QUANTITY`), so one account cannot fill the free database.
+- Value uses the price for the entry's finish (`usd`, `usd_foil` or `usd_etched`); entries
+  with no price (Alpha Black Lotus has none on Scryfall) count in `unpriced_entries`, never
+  as $0.
 - **Language is recorded by the player, not looked up (decided 2026-12-15).** `default_cards`
   holds English printings only (plus cards printed in just one other language), so
   `printings` has one row per set code and collector number, and a French copy points at
   that same row with `language = 'fr'`. Codes are Scryfall's (`en, es, fr, de, it, pt, ja,
-  ko, ru, zhs, zht, he, la, grc, ar, sa, ph`), checked by the API, not trusted from input.
+  ko, ru, zhs, zht, he, la, grc, ar, sa, ph, qya, tlh`; Quenya and Klingon exist in the
+  data), checked by the API and by the database, not trusted from input.
   Known limit: prices and images shown are the English printing's; a foreign copy can be
   worth more or less. Reading Scryfall's all-languages file instead (several times larger)
   is the upgrade path if per-language prices or art ever matter.
 - Per-card totals ("do I own Sol Ring?") join `inventory_items -> printings -> cards`.
 - `printings` is filled by the existing price pass, which already streams `default_cards`
   (every printing); no new download. Same skip rules as the price pass.
-- **Owned printings must survive Scryfall removals.** Printings cascade from `cards`, but
-  `inventory_items` references them with `RESTRICT`, so a sync that would delete an owned
-  printing fails loudly instead of deleting a collection. 4c must decide what happens then
-  (keep the orphaned printing, or move the copies to a replacement id).
-- Language codes in the live file also include `tlh` (Klingon, 15 printings) beyond the list
-  above; 4c should accept every code Scryfall uses, not only the main 17.
+- **Owned printings survive Scryfall removals (decided 2026-12-15).** The sync never deletes
+  something a player owns: a printing gone from Scryfall's file is kept while anyone owns a
+  copy (`sync_runs` logs `kept_owned`), and so is its card (`prune_missing` skips it). When
+  Scryfall reissues a printing under a new id with the same set and number, owned copies
+  move to the new id and the old row is deleted (`moved`). This works because the
+  set-and-number uniqueness is a `DEFERRABLE INITIALLY DEFERRED` constraint, checked at
+  commit, so the sync can insert the new row before deleting the old. `RESTRICT` stays as
+  the last line of defense: any other delete of an owned printing fails.
 - CSV/Excel import reuses the decklist parser's name resolution, plus set code and collector
   number when the file has them; unresolved rows are reported, never guessed.
 - Decks saved in `localStorage` are offered for import on first sign-in.
+
+**Least privilege and account deletion (4c-2, `db/schema.sql`).**
+
+- The deployed backend logs in as `mtg_app`, never as the database owner. `mtg_app` may
+  read and write our four tables (and make the temporary tables the sync uses) and nothing
+  else, so on Supabase it cannot read emails or touch accounts in the `auth` schema.
+- Deleting an account is the one privileged act: `app_private.delete_account(user_id)`, a
+  `SECURITY DEFINER` function owned by the schema owner, with a fixed `search_path` (so a
+  caller's look-alike objects cannot run with its rights). It deletes that user's collection
+  and, where `auth.users` exists, the user row (Supabase cascades sessions and identities).
+  Only `mtg_app` may call it: `PUBLIC`, and Supabase's `anon` and `authenticated` roles, are
+  revoked, and `app_private` is not a schema Supabase's Data API exposes.
+- Why not Supabase's secret key: it would be a second master key on the server, able to
+  create users and mint sign-in links for any of them (account takeover). The database
+  route adds no secret beyond the database login the server needs anyway.
+- Cost: it relies on Supabase's internal `auth.users` table. One function, and a `--live`
+  check at deployment, keep that contained.
+- Known limit: Supabase tokens are checked locally, so a deleted user's token stays valid
+  until it expires (an hour at most). The frontend signs out at once; a hostile client
+  could still add collection rows for the deleted ID in that hour (orphans no one can see).
+  If that ever matters: shorten the token lifetime, or check `auth.users` on writes.
+- **Phase 6 steps:** run `db/schema.sql` as the owner, then `ALTER ROLE mtg_app LOGIN
+  PASSWORD '<new secret>'` once, by hand; the backend's `DATABASE_URL` uses `mtg_app`
+  (through the Session pooler). Locally everything still runs as the owner `mtg`.
 
 ### Hosted MCP server (Phase 7)
 
@@ -602,10 +655,12 @@ Test suites (`backend/tests/`):
 | `test_deck_api.py` | `/deck/validate`, `/deck/analyze` with Anthropic faked at HTTP: key rules, no fallback, sentinel never logged, every failure mapping, limits, HTTPS | test DB |
 | `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
 | `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
-| `test_ingest_db.py` | upsert, errata detection, pruning, price pass, printings sync (resync, prune guard, renumbering, cascade) | test DB |
+| `test_ingest_db.py` | upsert, errata detection, pruning, price pass, printings sync (resync, prune guard, renumbering, cascade), owned printings kept, copies moved to reissued printings | test DB |
 | `test_printings_api.py` | `/api/printings` lookup, a card's printings, 404s, 422s, rate limit | test DB |
 | `test_auth.py` | every token rule, forged and tampered tokens, `alg: none`, HS256 key confusion, key caching, rotation, refetch cap, Supabase down (keys made in the test, `fake_supabase.py`) | nothing |
 | `test_account_api.py` | `/api/me`: user from the token only, 401/503, HTTPS, rate limit, tokens never logged, docs Authorize box | test DB |
+| `test_privileges.py` | as `mtg_app`: cannot read or delete Supabase users, can do its own work (sync included), can call `delete_account`; other roles cannot; the function's `search_path` is pinned; deleting removes only that user and their sessions | test DB |
+| `test_inventory_api.py` | collection routes with two signed-in players: add, remove, limits, values, search, paging, per-card holdings, delete-all, isolation between players | test DB |
 | `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP | test DB |
 | `test_deck_validation_db.py` | name lookup SQL, parse -> resolve -> validate | test DB |
 | `test_search.py` | query syntax, all vs target, name weighting, every filter, bad input | test DB |

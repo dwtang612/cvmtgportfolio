@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 
+import psycopg
 import pytest
 
 from app.ingest import repository as repo
@@ -278,3 +279,61 @@ def test_pruning_a_card_removes_its_printings(conn, tmp_path, ingest_script):
     )
     repo.prune_missing(conn, {SOL_RING["oracle_id"]}, min_ratio=0)
     assert set(_stored(conn)) == {("c21", "263")}
+
+
+# --- owned printings (Phase 4c) ------------------------------------------------------------
+
+OWNER = "8f14e45f-ceea-467a-9575-5b4a3e6b1c11"
+
+
+def _own(conn, scryfall_id, quantity=1):
+    conn.execute(
+        "INSERT INTO inventory_items (user_id, scryfall_id, finish, quantity)"
+        " VALUES (%s, %s, 'nonfoil', %s)",
+        (OWNER, scryfall_id, quantity),
+    )
+
+
+def test_an_owned_printing_scryfall_dropped_is_kept(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING]))
+    owned, unowned = printing(SOL_RING, "c21", "263"), printing(SOL_RING, "cmm", "400")
+    many = [printing(SOL_RING, "sld", str(n)) for n in range(1, 20)]
+    ingest_script.ingest_printings(conn, _printings_file(tmp_path, [owned, unowned, *many]))
+    _own(conn, owned["id"])
+    result = ingest_script.ingest_printings(conn, _printings_file(tmp_path, many))
+    assert (result.printings.removed, result.printings.kept_owned) == (1, 1)
+    assert ("c21", "263") in _stored(conn) and ("cmm", "400") not in _stored(conn)
+
+
+def test_owned_copies_follow_a_reissued_printing(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING]))
+    old = printing(SOL_RING, "c21", "263")
+    ingest_script.ingest_printings(conn, _printings_file(tmp_path, [old]))
+    _own(conn, old["id"], quantity=3)
+    new = printing(SOL_RING, "c21", "263")  # same set and number, new Scryfall id
+    result = ingest_script.ingest_printings(conn, _printings_file(tmp_path, [new]))
+    assert (result.printings.moved, result.printings.removed) == (1, 1)
+    held = conn.execute("SELECT scryfall_id::text, quantity FROM inventory_items").fetchall()
+    assert held == [(new["id"], 3)]
+
+
+def test_a_card_scryfall_dropped_is_kept_while_someone_owns_it(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING, DELVER]))
+    ingest_script.ingest_printings(
+        conn,
+        _printings_file(tmp_path, [printing(SOL_RING, "c21", "1"), printing(DELVER, "isd", "51")]),
+    )
+    _own(
+        conn, conn.execute("SELECT scryfall_id FROM printings WHERE set_code = 'isd'").fetchone()[0]
+    )
+    assert repo.prune_missing(conn, {SOL_RING["oracle_id"]}, min_ratio=0) == 0
+    assert conn.execute("SELECT count(*) FROM cards").fetchone()[0] == 2
+
+
+def test_the_database_itself_refuses_to_delete_an_owned_printing(conn, tmp_path, ingest_script):
+    ingest_script.ingest_file(conn, _write_bulk(tmp_path, [SOL_RING]))
+    p = printing(SOL_RING, "c21", "263")
+    ingest_script.ingest_printings(conn, _printings_file(tmp_path, [p]))
+    _own(conn, p["id"])
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        conn.execute("DELETE FROM printings")

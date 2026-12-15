@@ -113,3 +113,45 @@ def test_docs_offer_a_sign_in_field_on_signed_in_routes_only(client):
     assert "SupabaseSignIn" in spec["components"]["securitySchemes"]
     assert spec["paths"]["/api/me"]["get"]["security"] == [{"SupabaseSignIn": []}]
     assert "security" not in spec["paths"]["/api/cards"]["get"]
+
+
+# --- deleting the account ------------------------------------------------------------------
+
+
+@pytest.fixture
+def with_account(client, conn, supa):
+    """A stand-in Supabase user row for the signed-in user, plus one for someone else."""
+    conn.execute(
+        "CREATE SCHEMA IF NOT EXISTS auth;"
+        " CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);"
+        " TRUNCATE auth.users CASCADE"
+    )
+    conn.execute("INSERT INTO auth.users VALUES (%s, 'player@example.com')", (USER_ID,))
+    conn.execute(
+        "INSERT INTO auth.users VALUES ('22222222-2222-4222-8222-222222222222', 'x@example.com')"
+    )
+    return client
+
+
+def test_delete_account_needs_the_exact_confirmation(with_account, supa, conn):
+    headers = {"Authorization": f"Bearer {supa.token()}"}
+    assert with_account.delete("/api/me", headers=headers).status_code == 422
+    resp = with_account.delete("/api/me", params={"confirm": "yes"}, headers=headers)
+    assert resp.status_code == 400
+    assert conn.execute("SELECT count(*) FROM auth.users").fetchone()[0] == 2
+
+
+def test_delete_account_removes_the_token_users_account_only(with_account, supa, conn):
+    resp = with_account.delete(
+        "/api/me",
+        params={"confirm": "delete-my-account", "user_id": "22222222-2222-4222-8222-222222222222"},
+        headers={"Authorization": f"Bearer {supa.token()}"},
+    )
+    assert resp.json() == {"deleted_entries": 0, "account_deleted": True}
+    left = conn.execute("SELECT id::text FROM auth.users").fetchall()
+    assert left == [("22222222-2222-4222-8222-222222222222",)]
+
+
+def test_delete_account_needs_sign_in(with_account):
+    resp = with_account.delete("/api/me", params={"confirm": "delete-my-account"})
+    assert resp.status_code == 401
