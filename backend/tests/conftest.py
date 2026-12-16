@@ -39,13 +39,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 @pytest.fixture(scope="session")
 def live_conn():
     """Read-only connection to the real, ingested database (not the _test copy)."""
+    # LIVE_DB_REQUIRED=1 (the daily sync job): an unreachable database fails the run instead
+    # of skipping, so an outage can never pass as "0 failed".
+    unavailable = pytest.fail if os.getenv("LIVE_DB_REQUIRED") == "1" else pytest.skip
     url = get_settings().database_url
     if not url:
-        pytest.skip("DATABASE_URL not set")
+        unavailable("DATABASE_URL not set")
     try:
-        conn = psycopg.connect(url, autocommit=True, connect_timeout=3)
+        conn = psycopg.connect(url, autocommit=True, connect_timeout=10)
     except psycopg.OperationalError as exc:
-        pytest.skip(f"Postgres not reachable ({exc.__class__.__name__}); run docker compose up -d")
+        unavailable(f"Postgres not reachable ({exc.__class__.__name__}); run docker compose up -d")
     with conn:
         conn.execute("SET default_transaction_read_only = on")  # a test can never write here
         if conn.execute("SELECT count(*) FROM cards").fetchone()[0] == 0:

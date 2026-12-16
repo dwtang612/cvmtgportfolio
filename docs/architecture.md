@@ -66,7 +66,16 @@ that retired design; nothing in it reflects the current system.
     the real `auth.users` delete is checked at deployment. Awaiting review
   - [ ] 4c-3: CSV/Excel import
 - [ ] Phase 5: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
-- [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync
+- [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync; see "Daily sync" below
+  - [x] Workflow, strict live checks after each sync, `/health` checks the database. Its
+    steps ran locally as the restricted `mtg_app` role, 2026-12-15: sync, 26 live checks,
+    and a second run that correctly did nothing. 383 tests plus 26 live
+  - [x] Found while testing, fixed: the skip rule read Scryfall's *representative* printing,
+    which Scryfall had just moved to memorabilia reprints for 243 real cards (Tundra, Choke,
+    Squirrel Farm...); a sync deleted them locally. Now decided by whether any printing is a
+    game printing, plus a 100-card removal limit per run. Restored exactly: 35,057 cards,
+    101,251 printings. Awaiting review
+  - [ ] Dennis: the one-time Supabase and GitHub setup ("Daily sync"), then a first run
 - [ ] Phase 7: hosted MCP server at `/mcp`, so players connect our card data and validator to
   their own Claude app with one URL; see "Hosted MCP server" below. Public tools need only a
   deployed backend; the collection tools need Phase 4
@@ -322,12 +331,21 @@ Portable to Supabase/Neon: the schema is idempotent, just run it against their U
 - Stream-parse (`ijson`), never `json.load` the whole file. Download to a temp dir, delete in `finally`.
 - Skip non-game objects: layouts `token`, `double_faced_token`, `emblem`, `art_series`,
   `vanguard`, `scheme`, `planar`, `reversible_card` (reprints whose faces reuse another card's
-  oracle_id); skip set types `memorabilia`, `token`, `minigame`; skip any `type_line` starting with
-  `Token` (Roles in normal sets) or equal to `Card` (helper objects like "Red Mana").
-  Dedupe by oracle_id within a run.
+  oracle_id); skip any `type_line` starting with `Token` (Roles in normal sets) or equal to
+  `Card` (helper objects like "Red Mana"). Dedupe by oracle_id within a run.
+- Set types `memorabilia`, `token`, `minigame`: an oracle object's `set_type` is that of the
+  ONE printing Scryfall picked to represent the card, and Scryfall changes the pick. So such a
+  card is skipped only if none of its printings in `default_cards` is a game printing
+  (`game_printing_oracle_id`: paper, not oversized or gold-bordered, not one of these set
+  types). That keeps Tundra when its representative is a Collector's Edition-style reprint,
+  and still drops the 63 objects with no game printing (Theros Hero cards, Dungeons,
+  challenge-deck cards, "1996 World Champion"). Hence `default_cards` is downloaded and
+  scanned before the cards are upserted, on every run.
 - Pruning: after a full file is upserted, cards whose oracle_id was not in it are deleted
-  (`sync_runs.cards_removed`). Refused (`PruneRefused`) if the file holds < 90% of current rows,
-  so a truncated download can never wipe the table.
+  (`sync_runs.cards_removed`), except cards someone owns. Refused (`PruneRefused`, run marked
+  failed, nothing deleted) if the file holds < 90% of current rows (a truncated download), or
+  if more than 100 cards would go in one run (a mapping bug; the 243-card loss above slipped
+  under the ratio guard). `--allow-mass-removal` lifts the second guard after a human check.
 - Never store: flavor text, artist, illustration ids, prices other than USD, image blobs.
 - Rules text = `name | mana_cost | type_line | oracle_text` (faces joined). `content_hash` is
   sha256 of exactly that string. Prices/legalities/ranks are upserted every run but do NOT change
@@ -345,7 +363,8 @@ Portable to Supabase/Neon: the schema is idempotent, just run it against their U
   the script streams `default_cards` (~81 MB gz, every printing), keeps min(usd, usd_foil,
   usd_etched) per oracle_id, ignoring digital, oversized, gold-bordered (World Championship) and
   non-game printings, and COPYs the result into `prices_usd`. The oracle upsert never updates
-  `prices_usd` on conflict, so the two writers never fight. `--skip-prices` skips the pass.
+  `prices_usd` on conflict, so the two writers never fight. `--skip-prices` writes no prices
+  or printings (the file is still read, to decide which cards are real).
 - Printings (Phase 4): the same pass maps each printing (`map_printing`, same skip rules) and
   `sync_printings` makes the `printings` table match the file in one transaction: rows of
   cards not in `cards` are counted and skipped (helper objects like Storm Counter), rows gone
@@ -364,6 +383,9 @@ Code map: `backend/app/ingest/scryfall_mapping.py` (pure mapping + hashing),
 `backend/app/api/inventory.py` (the collection).
 
 Data quirks seen in the live file (relevant to Phase 2):
+- An oracle object's set, set type, prices and images come from one representative printing
+  that Scryfall re-picks without notice (2026-12-15: 243 real cards moved to memorabilia
+  reprints overnight). Never decide anything about the card from those fields alone.
 - Names are NOT unique: Un-set variants (Everythingamajig x6) and playtest cards share names with
   real cards (Pick Your Poison, Red Herring, Fast // Furious). Name resolution must prefer the row
   legal in the requested format, then lowest `edhrec_rank`; report ambiguity instead of guessing.
@@ -516,6 +538,10 @@ references `printings` with `ON DELETE RESTRICT`.
 - The deployed backend logs in as `mtg_app`, never as the database owner. `mtg_app` may
   read and write our four tables (and make the temporary tables the sync uses) and nothing
   else, so on Supabase it cannot read emails or touch accounts in the `auth` schema.
+- Row-level security is on for our four tables, locally and on Supabase (which this project
+  set to enable it on every new table; without a policy `mtg_app` would see empty tables).
+  `mtg_app` has one allow-all policy, since the backend filters by user in SQL; the owner
+  bypasses RLS; Supabase's `anon` and `authenticated` roles have no policy and see nothing.
 - Deleting an account is the one privileged act: `app_private.delete_account(user_id)`, a
   `SECURITY DEFINER` function owned by the schema owner, with a fixed `search_path` (so a
   caller's look-alike objects cannot run with its rights). It deletes that user's collection
@@ -534,6 +560,46 @@ references `printings` with `ON DELETE RESTRICT`.
 - **Phase 6 steps:** run `db/schema.sql` as the owner, then `ALTER ROLE mtg_app LOGIN
   PASSWORD '<new secret>'` once, by hand; the backend's `DATABASE_URL` uses `mtg_app`
   (through the Session pooler). Locally everything still runs as the owner `mtg`.
+
+### Daily sync (Phase 6, `.github/workflows/sync_scryfall.yml`)
+
+- Runs daily at 10:17 UTC, and on demand (Actions tab, "Run workflow", optional force).
+  Steps: install with `uv sync --frozen`, run `scripts/ingest_scryfall.py`, then the real-data
+  checks (`pytest --live tests/test_live_data.py`) with `LIVE_DB_REQUIRED=1`, so an
+  unreachable database fails the job instead of skipping. A failed scheduled run emails the
+  repo owner (GitHub's default).
+- One secret: `SYNC_DATABASE_URL`, the restricted `mtg_app` login through Supabase's Session
+  pooler (GitHub's runners need IPv4). Never the owner login. `permissions: contents: read`;
+  checkout keeps no token; one run at a time, never cancelled mid-transaction.
+- Unchanged Scryfall files mean a ~5 second run that does nothing. A full sync is about a
+  minute. Scryfall is free; GitHub Actions is free on public repos and well inside the free
+  minutes on private ones.
+- GitHub disables scheduled workflows in a repo with no activity for 60 days; re-enable on
+  the Actions tab. The daily writes should also keep the free Supabase project from pausing
+  for inactivity; confirm once it has run a week.
+- `GET /health` returns 200 `{"status": "ok", "database": "up"}` only if the database answers
+  within 2 s, else 503 with no detail; for the host's uptime checks (Phase 6 deployment).
+
+**One-time setup (Dennis; needs passwords, so not automated):**
+
+1. Apply the schema to Supabase as the owner, from the repo root. `read -s` takes the owner's
+   database password without echoing it or saving it in shell history:
+   ```bash
+   read -s "PGPASSWORD?Supabase owner password: " && export PGPASSWORD
+   docker exec -i -e PGPASSWORD mtg_deckbuilder_db psql -v ON_ERROR_STOP=1 'postgresql://postgres.<ref>@<pooler-host>:5432/postgres' < db/schema.sql
+   ```
+   Re-running it is safe (the schema is idempotent).
+2. Give `mtg_app` its login, in an interactive session with the same variable set:
+   ```bash
+   docker exec -it -e PGPASSWORD mtg_deckbuilder_db psql 'postgresql://postgres.<ref>@<pooler-host>:5432/postgres'
+   ```
+   then at the prompt `\password mtg_app` (asks twice; use letters and digits only, so the URL
+   needs no encoding; save it in the password manager) and `ALTER ROLE mtg_app LOGIN;`, then
+   `\q` and `unset PGPASSWORD`. Not in the SQL Editor: it keeps query history.
+3. Add the repository secret `SYNC_DATABASE_URL` (GitHub: Settings, Secrets and variables,
+   Actions) = `postgresql://mtg_app.<ref>:<password>@<pooler-host>:5432/postgres?sslmode=require`.
+4. Actions tab, `sync_scryfall`, "Run workflow" with force on. The first run loads all 35,000
+   cards and 101,000 printings; the live checks then confirm the hosted copy.
 
 ### Hosted MCP server (Phase 7)
 
@@ -630,7 +696,8 @@ docker compose down -v        # wipe the DB volume (schema reapplies on next up)
 
 uv sync --project backend                                        # install Python deps
 uv run --project backend python scripts/ingest_scryfall.py       # delta sync + price pass
-uv run --project backend python scripts/ingest_scryfall.py --force --skip-prices  # cards only
+uv run --project backend python scripts/ingest_scryfall.py --force --skip-prices  # no prices/printings
+uv run --project backend python scripts/ingest_scryfall.py --allow-mass-removal  # after checking a refused run
 
 uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
 #   -> http://localhost:8010 is a throwaway card browser (dev tool, replaced by frontend/ in Phase 5)
@@ -662,11 +729,11 @@ Test suites (`backend/tests/`):
 | `test_account_api.py` | `/api/me`: user from the token only, 401/503, HTTPS, rate limit, tokens never logged, docs Authorize box | test DB |
 | `test_privileges.py` | as `mtg_app`: cannot read or delete Supabase users, can do its own work (sync included), can call `delete_account`; other roles cannot; the function's `search_path` is pinned; deleting removes only that user and their sessions | test DB |
 | `test_inventory_api.py` | collection routes with two signed-in players: add, remove, limits, values, search, paging, per-card holdings, delete-all, isolation between players | test DB |
-| `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP | test DB |
+| `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP; real cards shown by a memorabilia printing kept; mass-removal refusal and override | test DB |
 | `test_deck_validation_db.py` | name lookup SQL, parse -> resolve -> validate | test DB |
 | `test_search.py` | query syntax, all vs target, name weighting, every filter, bad input | test DB |
-| `test_api.py` | every `/api/cards` filter, sort, page, 422, injection, `/health`, `/` | test DB |
-| `test_live_data.py` | real Scryfall data: meld, basics, names, search finds the staples, printings (count, unique codes, cheapest price) | `--live` |
+| `test_api.py` | every `/api/cards` filter, sort, page, 422, injection, `/health` (database up and down), `/` | test DB |
+| `test_live_data.py` | real Scryfall data: meld, basics, names, search finds the staples, printings (count, unique codes, cheapest price), cards shown by memorabilia printings present, memorabilia-only objects absent; `LIVE_DB_REQUIRED=1` turns an unreachable DB into a failure | `--live` |
 | `test_repo_hygiene.py` | no iCloud `"name 2.py"` duplicates in `app/`, `tests/` or `scripts/` | nothing |
 
 A `--live` failure after an ingest usually means Scryfall's data changed shape (as the
