@@ -7,17 +7,24 @@ after every big ingest: a failure here means Scryfall's data changed shape, not 
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app import db
 from app.core.validator import name_key
+from app.ingest.repository import database_size_bytes
 from app.ingest.scryfall_mapping import SKIPPED_LAYOUTS
 from app.main import app
 from app.services.deck_validation import check_decklist, lookup_cards
 from app.services.search import SearchFilters, search_cards
 
 pytestmark = pytest.mark.live
+
+# Supabase's free plan allows 500 MB. Failing at 400 MB (an email from the daily job) leaves
+# months to clean up or upgrade. Override with DB_SIZE_ALERT_MB.
+DEFAULT_DB_SIZE_ALERT_MB = 400
 
 LEGAL_BASICS = {
     "Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes",
@@ -79,6 +86,15 @@ def test_memorabilia_only_objects_stay_out(live_conn):
     names = ["The Harvester", "Distract the Hydra", "1996 World Champion"]
     hits = live_conn.execute("SELECT name FROM cards WHERE name = ANY(%s)", (names,)).fetchall()
     assert hits == []
+
+
+def test_database_has_room_to_grow(live_conn):
+    alert_mb = int(os.getenv("DB_SIZE_ALERT_MB", DEFAULT_DB_SIZE_ALERT_MB))
+    size_mb = database_size_bytes(live_conn) / 1e6
+    assert size_mb < alert_mb, (
+        f"database is {size_mb:.0f} MB, past the {alert_mb} MB alert (Supabase free plan: "
+        "500 MB). Check what grew (cards, printings, collections), then clean up or upgrade."
+    )
 
 
 # --- printings (Phase 4) -----------------------------------------------------------------

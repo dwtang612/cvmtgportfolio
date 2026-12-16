@@ -265,6 +265,11 @@ def apply_printings(conn: psycopg.Connection, scan: PrintingsScan) -> PrintingsR
     return PrintingsResult(changed, stats)
 
 
+def log_database_size(conn: psycopg.Connection) -> None:
+    """One line per run, so the daily job's log shows the trend toward Supabase's limit."""
+    log.info("database size: %.0f MB", repo.database_size_bytes(conn) / 1e6)
+
+
 def run(args: argparse.Namespace) -> int:
     settings = get_settings()
     if not settings.database_url:
@@ -283,6 +288,7 @@ def run(args: argparse.Namespace) -> int:
                 last = repo.last_successful_bulk_timestamp(conn)
                 if last is not None and bulk_updated_at <= last and not args.force:
                     log.info("bulk file unchanged since %s; nothing to do (--force to rerun)", last)
+                    log_database_size(conn)
                     return 0
 
                 run_id = repo.start_run(conn, bulk_updated_at)
@@ -333,6 +339,7 @@ def run(args: argparse.Namespace) -> int:
                 stats.text_changed,
                 stats.removed,
             )
+            log_database_size(conn)
             return 0
         except Exception as exc:
             log.exception("ingestion failed")

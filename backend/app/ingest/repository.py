@@ -287,6 +287,16 @@ def sync_printings(
 # ---------------------------------------------------------------- sync_runs
 
 
+def database_size_bytes(conn: psycopg.Connection) -> int:
+    """Disk used by the whole database (tables, indexes, free space Postgres keeps for reuse).
+
+    Supabase's free plan allows 500 MB. The sync logs this every run, so the trend shows in
+    the job's log, and a live check fails above DB_SIZE_ALERT_MB (test_live_data.py).
+    """
+    row = conn.execute("SELECT pg_database_size(current_database())").fetchone()
+    return int(row[0])
+
+
 def last_successful_bulk_timestamp(conn: psycopg.Connection) -> datetime | None:
     with conn.cursor() as cur:
         cur.execute("SELECT max(bulk_updated_at) FROM sync_runs WHERE status = 'success'")
