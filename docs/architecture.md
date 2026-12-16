@@ -386,9 +386,10 @@ Code map: `backend/app/ingest/scryfall_mapping.py` (pure mapping + hashing),
 `backend/app/ingest/repository.py` (SQL), `scripts/ingest_scryfall.py` (CLI orchestration),
 `backend/app/api/printings.py` (printing lookups), `backend/app/auth.py` (sign-in check),
 `backend/app/api/account.py` (signed-in routes), `backend/app/services/inventory.py` and
-`backend/app/api/inventory.py` (the collection). `scripts/supabase_psql.sh` opens `psql`
-on the hosted database through the local container (host from `.env`, password asked each
-run, never stored or put on a command line).
+`backend/app/api/inventory.py` (the collection). `scripts/dev_server.sh` starts the local API
+(database first). `scripts/supabase_psql.sh` opens `psql` on the hosted database through the
+local container (host from `.env`, password asked each run, never stored or put on a command
+line).
 
 Data quirks seen in the live file (relevant to Phase 2):
 - An oracle object's set, set type, prices and images come from one representative printing
@@ -706,7 +707,9 @@ uv run --project backend python scripts/ingest_scryfall.py       # delta sync + 
 uv run --project backend python scripts/ingest_scryfall.py --force --skip-prices  # no prices/printings
 uv run --project backend python scripts/ingest_scryfall.py --allow-mass-removal  # after checking a refused run
 
-uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
+scripts/dev_server.sh          # database up if needed, then the API on :8010 with --reload
+                               # (MTG_API_PORT=8020 for another port; Ctrl+C stops the API)
+uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload  # same, by hand
 #   -> http://localhost:8010 is a throwaway card browser (dev tool, replaced by frontend/ in Phase 5)
 #   -> http://localhost:8010/docs is the auto-generated API explorer; to try the AI routes,
 #      put your own Anthropic key in the X-Provider-Key header (it is never stored)
