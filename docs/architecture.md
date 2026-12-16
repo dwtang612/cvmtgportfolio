@@ -66,7 +66,7 @@ that retired design; nothing in it reflects the current system.
     the real `auth.users` delete is checked at deployment. Awaiting review
   - [ ] 4c-3: CSV/Excel import
 - [ ] Phase 5: `frontend/` web UI (replaces the dev card browser at `backend/app/static/`)
-- [ ] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync; see "Daily sync" below
+- [x] Phase 6: `.github/workflows/sync_scryfall.yml` daily sync; see "Daily sync" below
   - [x] Workflow, strict live checks after each sync, `/health` checks the database. Its
     steps ran locally as the restricted `mtg_app` role, 2026-12-15: sync, 26 live checks,
     and a second run that correctly did nothing. 383 tests plus 26 live
@@ -75,7 +75,13 @@ that retired design; nothing in it reflects the current system.
     Squirrel Farm...); a sync deleted them locally. Now decided by whether any printing is a
     game printing, plus a 100-card removal limit per run. Restored exactly: 35,057 cards,
     101,251 printings. Awaiting review
-  - [ ] Dennis: the one-time Supabase and GitHub setup ("Daily sync"), then a first run
+  - [x] One-time setup done 2026-12-16: schema applied to Supabase, `mtg_app` logs in through
+    the Session pooler as `mtg_app.<ref>` (TLS 1.3) and sees rows under RLS; first workflow
+    run (forced) loaded 35,057 cards and 101,251 printings in about a minute, 26 live checks
+    passed against Supabase. Actions are pinned to commit SHAs (`setup-uv` publishes no
+    major-version tag)
+  - [ ] Watch for a week: the scheduled runs stay green, and the daily writes keep the free
+    Supabase project from pausing
 - [ ] Phase 7: hosted MCP server at `/mcp`, so players connect our card data and validator to
   their own Claude app with one URL; see "Hosted MCP server" below. Public tools need only a
   deployed backend; the collection tools need Phase 4
@@ -572,7 +578,9 @@ references `printings` with `ON DELETE RESTRICT`.
   repo owner (GitHub's default).
 - One secret: `SYNC_DATABASE_URL`, the restricted `mtg_app` login through Supabase's Session
   pooler (GitHub's runners need IPv4). Never the owner login. `permissions: contents: read`;
-  checkout keeps no token; one run at a time, never cancelled mid-transaction.
+  checkout keeps no token; one run at a time, never cancelled mid-transaction. Third-party
+  actions are pinned to full commit SHAs with the version in a comment, so a moved tag
+  cannot run new code in a job that holds the secret; upgrade by looking up the new SHA.
 - Unchanged Scryfall files mean a ~5 second run that does nothing. A full sync is about a
   minute. Scryfall is free; GitHub Actions is free on public repos and well inside the free
   minutes on private ones.
