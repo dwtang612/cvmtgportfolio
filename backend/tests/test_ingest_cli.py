@@ -220,3 +220,13 @@ def test_needs_no_api_keys(cli, monkeypatch):
     for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     assert cli.run("--skip-prices") == 0
+
+
+def test_every_run_logs_the_database_size(cli, caplog):
+    """The daily job's log is where the trend toward Supabase's 500 MB shows."""
+    caplog.set_level("INFO", logger="ingest_scryfall")
+    assert cli.run() == 0  # a full sync
+    assert cli.run() == 0  # nothing new: returns early
+    sizes = [r.getMessage() for r in caplog.records if r.getMessage().startswith("database size:")]
+    assert len(sizes) == 2
+    assert all(m.endswith(" MB") and int(m.split()[2]) > 0 for m in sizes)
