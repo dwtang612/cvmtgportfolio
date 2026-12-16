@@ -380,7 +380,9 @@ Code map: `backend/app/ingest/scryfall_mapping.py` (pure mapping + hashing),
 `backend/app/ingest/repository.py` (SQL), `scripts/ingest_scryfall.py` (CLI orchestration),
 `backend/app/api/printings.py` (printing lookups), `backend/app/auth.py` (sign-in check),
 `backend/app/api/account.py` (signed-in routes), `backend/app/services/inventory.py` and
-`backend/app/api/inventory.py` (the collection).
+`backend/app/api/inventory.py` (the collection). `scripts/supabase_psql.sh` opens `psql`
+on the hosted database through the local container (host from `.env`, password asked each
+run, never stored or put on a command line).
 
 Data quirks seen in the live file (relevant to Phase 2):
 - An oracle object's set, set type, prices and images come from one representative printing
@@ -582,20 +584,17 @@ references `printings` with `ON DELETE RESTRICT`.
 
 **One-time setup (by hand; needs passwords, so not automated):**
 
-1. Apply the schema to Supabase as the owner, from the repo root. `read -s` takes the owner's
-   database password without echoing it or saving it in shell history:
+1. Add `SUPABASE_POOLER_HOST` to `.env` (see `.env.example`). Then apply the schema as the
+   owner, from the repo root; `scripts/supabase_psql.sh` asks for the owner password:
    ```bash
-   read -s "PGPASSWORD?Supabase owner password: " && export PGPASSWORD
-   docker exec -i -e PGPASSWORD mtg_deckbuilder_db psql -v ON_ERROR_STOP=1 'postgresql://postgres.<ref>@<pooler-host>:5432/postgres' < db/schema.sql
+   scripts/supabase_psql.sh < db/schema.sql
    ```
    Re-running it is safe (the schema is idempotent).
-2. Give `mtg_app` its login, in an interactive session with the same variable set:
-   ```bash
-   docker exec -it -e PGPASSWORD mtg_deckbuilder_db psql 'postgresql://postgres.<ref>@<pooler-host>:5432/postgres'
-   ```
-   then at the prompt `\password mtg_app` (asks twice; use letters and digits only, so the URL
-   needs no encoding; save it in the password manager) and `ALTER ROLE mtg_app LOGIN;`, then
-   `\q` and `unset PGPASSWORD`. Not in the SQL Editor: it keeps query history.
+2. Give `mtg_app` its login: run `scripts/supabase_psql.sh` with no input, then at the prompt
+   `\password mtg_app` (asks twice; use letters and digits only, so the URL needs no
+   encoding; save it in the password manager first), `ALTER ROLE mtg_app LOGIN;`, `\q`.
+   Not in the SQL Editor: it keeps query history. To check the new login:
+   `SUPABASE_DB_ROLE=mtg_app scripts/supabase_psql.sh`.
 3. Add the repository secret `SYNC_DATABASE_URL` (GitHub: Settings, Secrets and variables,
    Actions) = `postgresql://mtg_app.<ref>:<password>@<pooler-host>:5432/postgres?sslmode=require`.
 4. Actions tab, `sync_scryfall`, "Run workflow" with force on. The first run loads all 35,000
