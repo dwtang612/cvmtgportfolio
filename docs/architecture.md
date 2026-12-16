@@ -741,24 +741,22 @@ Test suites (`backend/tests/`):
 | `test_search.py` | query syntax, all vs target, name weighting, every filter, bad input | test DB |
 | `test_api.py` | every `/api/cards` filter, sort, page, 422, injection, `/health` (database up and down), `/` | test DB |
 | `test_live_data.py` | real Scryfall data: meld, basics, names, search finds the staples, printings (count, unique codes, cheapest price), cards shown by memorabilia printings present, memorabilia-only objects absent; `LIVE_DB_REQUIRED=1` turns an unreachable DB into a failure | `--live` |
-| `test_repo_hygiene.py` | no iCloud `"name 2.py"` duplicates in `app/`, `tests/` or `scripts/` | nothing |
+| `test_repo_hygiene.py` | no `"name 2.py"` duplicates (sync-service leftovers) in `app/`, `tests/` or `scripts/` | nothing |
 
 A `--live` failure after an ingest usually means Scryfall's data changed shape (as the
 `prepare` layout did); fix the code, then add a hand-built unit test for the new case.
 
-**iCloud Drive and `.venv`.** This repo lives under `~/Documents`, which iCloud syncs. iCloud
-marks files in `.venv` hidden and "dataless" and leaves `"name 2.py"` duplicates behind; Python
-3.13+ skips hidden `.pth` files (breaking uv's editable install) and a leftover duplicate folder
-imports as an empty package (it broke Starlette's test client on 2026-12-15). Fix in place:
-the real environment is `backend/.venv.nosync` (iCloud skips `*.nosync`) and `backend/.venv`
-is a symlink to it, so every `uv` command works unchanged. To rebuild:
-`cd backend && rm -rf .venv .venv.nosync && UV_PROJECT_ENVIRONMENT=.venv.nosync uv sync && ln -s .venv.nosync .venv`.
-`scripts/` also puts `backend/` on `sys.path` itself, as a second line of defense.
-
-iCloud also leaves `"name 2.py"` copies in the source tree when git rewrites a file (branch
-switch, pull): 14 of them on 2026-12-15, which pytest silently ran as 73 extra tests and
-coverage counted. `test_repo_hygiene.py` now fails, listing them. Check each against its
-original (`git hash-object`; all 14 were identical) before deleting.
+**Keep the repo out of iCloud.** Since 2026-12-16 it lives at
+`~/Developer/projects/mtg_deckbuilder`, which iCloud does not sync. Until then it sat in
+`~/Documents` under iCloud's "Desktop & Documents" sync, which cost two days of oddities:
+iCloud marked files in `.venv` hidden and "dataless" (Python 3.13+ skips hidden `.pth`
+files, breaking uv's editable install), and left `"name 2.py"` copies whenever git rewrote a
+file (14 on 2026-12-15, which pytest silently ran as 73 extra tests; one duplicate folder
+imported as an empty package and broke Starlette's test client). The `.venv.nosync` symlink
+workaround is gone; `backend/.venv` is a normal uv environment again (`uv sync --project
+backend`). `test_repo_hygiene.py` stays as a guard: it fails, listing any `"name 2.py"` copy
+in `app/`, `tests/` or `scripts/`; check each against its original (`git hash-object`)
+before deleting. `scripts/` still puts `backend/` on `sys.path` itself.
 
 Test fixtures live in `backend/tests/scryfall_samples.py` as Python dicts (not JSON). Escape
 Scryfall's em dashes in type lines are built from `DASH = chr(0x2014)` (ruff format rewrote
