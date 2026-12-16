@@ -1,8 +1,9 @@
 """Guards against iCloud Drive leftovers in the source tree.
 
-This repo lives under ~/Documents, which iCloud syncs. When git rewrites a file (branch
-switch, pull), iCloud can keep the old copy as "name 2.py". pytest then runs those copies
-as extra tests, and coverage counts them, without any error. Fail loudly instead.
+Until 2026-12-16 this repo lived under ~/Documents, which iCloud syncs. When git rewrote a
+file (branch switch, pull), iCloud kept the old copy as "name 2.py", and pytest ran those
+copies as extra tests, and coverage counted them, without any error. The repo now lives
+outside iCloud; this test stays so that any sync service doing the same fails loudly.
 """
 
 from __future__ import annotations
