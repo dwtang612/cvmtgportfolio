@@ -4,9 +4,10 @@ An AI deckbuilding assistant for Magic: The Gathering that **never invents cards
 Claude suggests comes from a database built from Scryfall's bulk data, and every suggested change
 passes a deterministic rules validator before you see it.
 
-> Status: **Phases 1 to 3 complete**: data pipeline, search, decklist parsing, validation,
-> and the AI audit and upgrade agent on your own Anthropic key (verified against the live
-> API). Accounts with inventory and the web UI are next. See [Roadmap](#roadmap).
+> Status: **Phases 1 to 3 and 6 complete, Phase 4 nearly**: data pipeline, search, decklist
+> parsing, validation, the AI audit and upgrade agent on your own Anthropic key (verified
+> against the live API), sign-in and collection tracking, and a daily sync into the hosted
+> database. CSV import, the web UI and deployment are next. See [Roadmap](#roadmap).
 
 ## Why
 
@@ -45,7 +46,13 @@ flowchart LR
   (Dark Ritual: $11.47). The pipeline scans every printing and stores the cheapest real paper copy
   ($0.44), so "under $5 per card" means what it says.
 - **Safe syncing.** Streaming parse of gzipped JSONL, per-batch commits, a run log, and pruning of
-  removed cards that refuses to run if a download looks truncated.
+  removed cards that refuses to run if a download looks truncated or would remove more than
+  100 cards at once. Whether a card is real is decided from all of its printings, not the one
+  Scryfall picks to represent it (that pick once made 243 real cards, Tundra among them,
+  look like memorabilia).
+- **Daily sync** (GitHub Actions) into the hosted Postgres, followed by 26 checks against the
+  real data; a failed run emails the owner. It logs in as a restricted database role that can
+  touch only the app's tables. `GET /health` reports whether the database answers.
 - **Dev card browser** at `localhost:8010` with filters for format, color identity, type, mana
   value, and price, plus sorting.
 - **Card search** (`search_cards`): search-box syntax (`"destroy all creatures"`, `OR`, `-word`),
@@ -60,7 +67,15 @@ flowchart LR
   re-checked by the validator; bad suggestions are dropped and reported, never shown as
   valid. Keys are sent per request, used once, and never stored or logged (tested).
 - **Free deck checking** (`POST /deck/validate`) and per-IP rate limits on every public route.
-- **267 tests** (pytest, 99% coverage), plus 21 opt-in checks against the real card database (`--live`).
+- **Every printing** (~101,000 of them) with its own prices, so a collection is tracked per
+  set and collector number (`GET /api/printings?set=C21&number=263`).
+- **Accounts and collections** (free, no AI key): Supabase sign-in, verified on the server
+  against the project's public keys; add and remove copies by printing, finish, condition and
+  language; totals and value per finish. Every query is scoped to the user ID from the
+  verified token, and copies you own survive Scryfall removing or reissuing a printing.
+  Deleting your account removes your collection and your sign-in through one narrow database
+  function.
+- **384 tests** (pytest, 99% coverage), plus 26 opt-in checks against the real card database (`--live`).
   Claude is faked at the HTTP layer in tests, so the suite needs no key and costs nothing.
 
 ## Roadmap
@@ -70,9 +85,9 @@ flowchart LR
 | 1 | Schema, Scryfall delta ingestion, cheapest-printing prices | Done |
 | 2 | `search_cards` (full-text search + SQL filters), decklist parser, deck validator | Done |
 | 3 | `POST /deck/analyze` and `POST /deck/suggest` (tool calling) on the user's own Anthropic key | Done |
-| 4 | Accounts and inventory tracking (free, no AI key): hosted sign-in, per-printing counts, CSV/Excel import | Planned |
+| 4 | Accounts and inventory tracking (free, no AI key): hosted sign-in, per-printing counts, CSV/Excel import | Built except CSV/Excel import |
 | 5 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel, collection dashboard | Planned |
-| 6 | GitHub Actions daily sync | Planned |
+| 6 | GitHub Actions daily sync into the hosted database | Done |
 | 7 | Hosted MCP server: connect our card search and validator to your own Claude app with one URL (no download, no API key) | Planned |
 
 ## Tech stack
@@ -80,7 +95,8 @@ flowchart LR
 | Layer | Choice |
 |---|---|
 | API | Python 3.13, FastAPI, psycopg 3 |
-| Database | PostgreSQL 17 (full-text search with a Magic-aware text config) |
+| Database | PostgreSQL 17 (full-text search with a Magic-aware text config), hosted on Supabase |
+| Sign-in | Supabase Auth (tokens verified on our server; we store no passwords) |
 | Audits, deckbuilding agent | Anthropic Claude on the user's own key (tool calling, structured JSON output) |
 | Frontend | Next.js + TypeScript + Tailwind (Phase 5) |
 | Tooling | uv, ruff, pytest, Docker Compose, GitHub Actions |
@@ -94,24 +110,40 @@ cp .env.example .env                 # no API keys needed
 docker compose up -d                 # Postgres 17 on localhost:5433
 uv sync --project backend
 
-# Load cards (about 12 seconds plus the price pass)
+# Load cards: about a minute the first time (cards, cheapest prices, every printing)
 uv run --project backend python scripts/ingest_scryfall.py
 
-# Browse them at http://localhost:8010
-uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
+# Start the API (starts the database too if it is down), then browse http://localhost:8010
+scripts/dev_server.sh
 
 # Tests
 cd backend && uv run pytest
 ```
 
+**Keeping local cards current.** The hosted database is refreshed by a daily GitHub Actions
+job, but your local copy is not: it stays as of your last sync. To update it (after a new set
+releases, say), run the same command again:
+
+```bash
+uv run --project backend python scripts/ingest_scryfall.py
+```
+
+If Scryfall has published nothing new it notices in seconds and changes nothing. The daily job
+only writes card data to the hosted database; it never changes the code, so there is nothing to
+`git pull` because of it.
+
 ## Project layout
 
 ```
-db/schema.sql                  Postgres schema (cards, sync_runs, full-text search config)
-scripts/ingest_scryfall.py     Daily sync: download, upsert, price pass, prune
+db/schema.sql                  Postgres schema: cards, printings, collections, roles, row security
+scripts/ingest_scryfall.py     Daily sync: download, upsert, prices and printings, prune
+scripts/dev_server.sh          Start the local API (database first)
+scripts/supabase_psql.sh       psql on the hosted database (password asked each run)
+.github/workflows/             Daily sync job
 backend/app/ingest/            Scryfall field mapping (pure) and SQL
 backend/app/core/              Decklist parser and deck validator (pure, no DB)
-backend/app/services/          search_cards and deck validation (DB-backed)
+backend/app/services/          search_cards, deck validation, collections, Claude (DB-backed)
+backend/app/auth.py            Sign-in token checks
 backend/app/api/               FastAPI routes
 backend/tests/                 pytest suite
 docs/architecture.md           Architecture, schema, and conventions
