@@ -119,3 +119,17 @@ def test_the_function_cannot_be_hijacked_through_search_path(auth_users):
         "SELECT proconfig, prosecdef FROM pg_proc WHERE proname = 'delete_account'"
     ).fetchone()
     assert config == (["search_path=pg_catalog, pg_temp"], True)
+
+
+def test_row_level_security_hides_everything_from_roles_without_a_policy(auth_users):
+    """Supabase turns RLS on for new tables; mtg_app must still see rows, others none."""
+    auth_users.execute("GRANT SELECT ON cards, inventory_items TO mtg_outsider")
+    try:
+        with as_role(auth_users, "mtg_outsider") as conn:
+            assert conn.execute("SELECT count(*) FROM cards").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM inventory_items").fetchone()[0] == 0
+        with as_role(auth_users, "mtg_app") as conn:
+            assert conn.execute("SELECT count(*) FROM cards").fetchone()[0] == 1
+            assert conn.execute("SELECT count(*) FROM inventory_items").fetchone()[0] == 2
+    finally:
+        auth_users.execute("REVOKE SELECT ON cards, inventory_items FROM mtg_outsider")

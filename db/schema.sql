@@ -196,6 +196,24 @@ $$;
 GRANT USAGE ON SCHEMA public TO mtg_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON cards, printings, inventory_items, sync_runs TO mtg_app;
 GRANT USAGE, SELECT ON SEQUENCE sync_runs_id_seq TO mtg_app;
+
+-- Row-level security on, here and on Supabase alike (where this project also turns it on for
+-- every new table): the owner bypasses it, mtg_app gets one allow-all policy (the backend
+-- filters by user in SQL), and Supabase's API roles (anon, authenticated) get none, so they
+-- see nothing even if the Data API is ever switched back on.
+DO $$
+DECLARE
+    t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['cards', 'printings', 'inventory_items', 'sync_runs'] LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('DROP POLICY IF EXISTS mtg_app_all ON %I', t);
+        EXECUTE format(
+            'CREATE POLICY mtg_app_all ON %I FOR ALL TO mtg_app USING (true) WITH CHECK (true)', t
+        );
+    END LOOP;
+END
+$$;
 DO $$
 BEGIN
     -- the ingest sync stages rows in temporary tables

@@ -62,6 +62,25 @@ def test_cheapest_printing_prices(live_conn):
     assert 0 < price < 5
 
 
+def test_cards_scryfall_shows_by_a_memorabilia_printing_are_present(live_conn):
+    """2026-12-15: these went missing when the skip rule read the wrong printing."""
+    names = ["Tundra", "Choke", "Diabolic Edict", "Squirrel Farm", "Infernal Spawn of Evil"]
+    found = {
+        r[0]
+        for r in live_conn.execute(
+            "SELECT name FROM cards WHERE name = ANY(%s)", (names,)
+        ).fetchall()
+    }
+    assert found == set(names)
+    assert live_conn.execute("SELECT count(*) FROM cards").fetchone()[0] > 34_900
+
+
+def test_memorabilia_only_objects_stay_out(live_conn):
+    names = ["The Harvester", "Distract the Hydra", "1996 World Champion"]
+    hits = live_conn.execute("SELECT name FROM cards WHERE name = ANY(%s)", (names,)).fetchall()
+    assert hits == []
+
+
 # --- printings (Phase 4) -----------------------------------------------------------------
 
 

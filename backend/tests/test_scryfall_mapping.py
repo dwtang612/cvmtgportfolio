@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from app.ingest.scryfall_mapping import (
     content_hash,
+    game_printing_oracle_id,
     map_card,
     map_printing,
     printing_price,
@@ -158,3 +159,28 @@ def test_map_printing_needs_every_identifier():
 def test_reversible_printing_is_stored_under_its_face_oracle_id():
     row = map_printing(printing(REVERSIBLE, "sld", "1500"))
     assert row.oracle_id == SOL_RING["oracle_id"]
+
+
+def test_a_memorabilia_representative_is_kept_only_for_a_card_with_a_game_printing():
+    card = sample(SOL_RING, set_type="memorabilia")
+    assert map_card(card) is None  # nothing known about other printings: skipped
+    assert map_card(card, frozenset({"some-other-card"})) is None
+    assert map_card(card, frozenset({SOL_RING["oracle_id"]})).name == "Sol Ring"
+
+
+def test_layout_and_type_line_skips_ignore_game_printings():
+    ids = frozenset({TOKEN.get("oracle_id"), SOL_RING["oracle_id"]})
+    assert map_card(TOKEN, ids) is None
+    assert map_card(sample(SOL_RING, type_line="Card"), ids) is None
+
+
+def test_game_printing_oracle_id():
+    assert game_printing_oracle_id(printing(SOL_RING, "lea", "1")) == SOL_RING["oracle_id"]
+    assert game_printing_oracle_id(printing(REVERSIBLE, "sld", "1")) == SOL_RING["oracle_id"]
+    for not_game in (
+        printing(SOL_RING, "ced", "1", set_type="memorabilia"),
+        printing(SOL_RING, "prm", "1", digital=True),
+        printing(SOL_RING, "ovs", "1", oversized=True),
+        printing(SOL_RING, "wc97", "1", border_color="gold"),
+    ):
+        assert game_printing_oracle_id(not_game) is None
