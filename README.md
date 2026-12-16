@@ -94,15 +94,27 @@ cp .env.example .env                 # no API keys needed
 docker compose up -d                 # Postgres 17 on localhost:5433
 uv sync --project backend
 
-# Load cards (about 12 seconds plus the price pass)
+# Load cards: about a minute the first time (cards, cheapest prices, every printing)
 uv run --project backend python scripts/ingest_scryfall.py
 
-# Browse them at http://localhost:8010
-uv run --project backend uvicorn app.main:app --app-dir backend --port 8010 --reload
+# Start the API (starts the database too if it is down), then browse http://localhost:8010
+scripts/dev_server.sh
 
 # Tests
 cd backend && uv run pytest
 ```
+
+**Keeping local cards current.** The hosted database is refreshed by a daily GitHub Actions
+job, but your local copy is not: it stays as of your last sync. To update it (after a new set
+releases, say), run the same command again:
+
+```bash
+uv run --project backend python scripts/ingest_scryfall.py
+```
+
+If Scryfall has published nothing new it notices in seconds and changes nothing. The daily job
+only writes card data to the hosted database; it never changes the code, so there is nothing to
+`git pull` because of it.
 
 ## Project layout
 
