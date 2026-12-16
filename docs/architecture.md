@@ -588,6 +588,12 @@ references `printings` with `ON DELETE RESTRICT`.
 - GitHub disables scheduled workflows in a repo with no activity for 60 days; re-enable on
   the Actions tab. The daily writes should also keep the free Supabase project from pausing
   for inactivity; confirm once it has run a week.
+- **Space alarm.** Supabase's free plan allows 500 MB. Every sync logs `database size: N MB`
+  (the trend is in the job's log), and the live check `test_database_has_room_to_grow` fails
+  the job, so GitHub emails, once the database passes 400 MB (`DB_SIZE_ALERT_MB`). Estimate,
+  2026-12-16: cards and printings level off around 250 MB and then grow about 15 MB a year;
+  collections take roughly 250 bytes per entry, so the rest fits several hundred keen
+  collectors or a few thousand casual ones. Local size that day: 212 MB.
 - `GET /health` returns 200 `{"status": "ok", "database": "up"}` only if the database answers
   within 2 s, else 503 with no detail; for the host's uptime checks (Phase 6 deployment).
 
@@ -739,11 +745,11 @@ Test suites (`backend/tests/`):
 | `test_account_api.py` | `/api/me`: user from the token only, 401/503, HTTPS, rate limit, tokens never logged, docs Authorize box | test DB |
 | `test_privileges.py` | as `mtg_app`: cannot read or delete Supabase users, can do its own work (sync included), can call `delete_account`; other roles cannot; the function's `search_path` is pinned; deleting removes only that user and their sessions | test DB |
 | `test_inventory_api.py` | collection routes with two signed-in players: add, remove, limits, values, search, paging, per-card holdings, delete-all, isolation between players | test DB |
-| `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP; real cards shown by a memorabilia printing kept; mass-removal refusal and override | test DB |
+| `test_ingest_cli.py` | the ingest script end to end with Scryfall faked over HTTP; real cards shown by a memorabilia printing kept; mass-removal refusal and override, database size logged every run | test DB |
 | `test_deck_validation_db.py` | name lookup SQL, parse -> resolve -> validate | test DB |
 | `test_search.py` | query syntax, all vs target, name weighting, every filter, bad input | test DB |
 | `test_api.py` | every `/api/cards` filter, sort, page, 422, injection, `/health` (database up and down), `/` | test DB |
-| `test_live_data.py` | real Scryfall data: meld, basics, names, search finds the staples, printings (count, unique codes, cheapest price), cards shown by memorabilia printings present, memorabilia-only objects absent; `LIVE_DB_REQUIRED=1` turns an unreachable DB into a failure | `--live` |
+| `test_live_data.py` | real Scryfall data: meld, basics, names, search finds the staples, printings (count, unique codes, cheapest price), cards shown by memorabilia printings present, memorabilia-only objects absent, database under the size alarm; `LIVE_DB_REQUIRED=1` turns an unreachable DB into a failure | `--live` |
 | `test_repo_hygiene.py` | no `"name 2.py"` duplicates (sync-service leftovers) in `app/`, `tests/` or `scripts/` | nothing |
 
 A `--live` failure after an ingest usually means Scryfall's data changed shape (as the
