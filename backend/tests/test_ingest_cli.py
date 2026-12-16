@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from tests.scryfall_samples import DELVER, FIRE_ICE, SOL_RING, TOKEN, printing
+from tests.scryfall_samples import DELVER, FIRE_ICE, SOL_RING, TOKEN, printing, sample
 
 MANIFEST_URL = "https://api.scryfall.com/bulk-data"
 ORACLE_URL = "https://data.scryfall.io/oracle-cards/oracle.jsonl.gz"
@@ -126,9 +126,57 @@ def test_sends_scryfall_identification_headers(cli):
         assert headers["accept"] == "application/json"
 
 
-def test_skip_prices_downloads_only_the_oracle_file(cli):
+def test_skip_prices_writes_no_prices_or_printings(cli, conn):
     assert cli.run("--skip-prices") == 0
-    assert DEFAULT_URL not in cli.scryfall.requested
+    assert DEFAULT_URL in cli.scryfall.requested  # still read: it decides which cards are real
+    assert conn.execute("SELECT count(*) FROM printings").fetchone()[0] == 0
+    price = conn.execute("SELECT prices_usd FROM cards WHERE name = 'Sol Ring'").fetchone()[0]
+    assert str(price) == "1.49"  # the oracle file's own price, not the cheapest printing
+
+
+def _serve(cli, oracle: list[dict], printings: list[dict]) -> None:
+    cli.scryfall.oracle_body = gzip.compress("\n".join(json.dumps(c) for c in oracle).encode())
+    cli.scryfall.default_body = json.dumps(printings).encode()
+
+
+def test_a_real_card_shown_by_a_memorabilia_printing_is_kept(cli, conn):
+    """2026-12-15: Scryfall made a Collector's Edition-style reprint Tundra's representative;
+    skipping on that printing's set type deleted 244 real cards."""
+    tundra = sample(SOL_RING, name="Tundra", set_type="memorabilia")
+    hero = sample(
+        DELVER, name="The Harvester", set_type="memorabilia", type_line="Hero", card_faces=None
+    )
+    _serve(
+        cli,
+        [tundra, hero],
+        [
+            printing(tundra, "ced", "1", set_type="memorabilia"),
+            printing(tundra, "lea", "283", set_type="core"),  # a real game printing
+            printing(hero, "thp1", "1", set_type="memorabilia"),  # its only printing
+        ],
+    )
+    assert cli.run() == 0
+    names = {r[0] for r in conn.execute("SELECT name FROM cards").fetchall()}
+    assert names == {"Tundra"}
+    codes = conn.execute("SELECT set_code FROM printings").fetchall()
+    assert codes == [("lea",)]  # the memorabilia printing is not a printing we store
+
+
+def test_a_run_that_would_remove_many_cards_is_refused(cli, conn, monkeypatch, ingest_script):
+    cards = [
+        sample(SOL_RING, name=f"Card {n}", oracle_id=f"00000000-0000-4000-8000-{n:012d}")
+        for n in range(20)
+    ]
+    _serve(cli, cards, [printing(c, "set", str(n)) for n, c in enumerate(cards)])
+    assert cli.run() == 0
+    monkeypatch.setattr(ingest_script.repo, "MAX_CARDS_REMOVED_PER_RUN", 1)
+    _serve(cli, cards[:18], [printing(c, "set", str(n)) for n, c in enumerate(cards[:18])])
+    assert cli.run("--force") == 1  # 2 to remove > limit 1 (18 of 20 passes the 90% guard)
+    assert conn.execute("SELECT count(*) FROM cards").fetchone()[0] == 20
+    error = conn.execute("SELECT error FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert "would remove 2 cards" in error and "--allow-mass-removal" in error
+    assert cli.run("--force", "--allow-mass-removal") == 0
+    assert conn.execute("SELECT count(*) FROM cards").fetchone()[0] == 18
 
 
 def test_unchanged_bulk_file_is_not_downloaded_again(cli, conn):

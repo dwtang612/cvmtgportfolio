@@ -1,0 +1,59 @@
+# Daily Scryfall sync (Phase 6): refresh cards, prices and printings in the hosted database,
+# then check the result against the real-data tests. Talks only to Scryfall and our database;
+# no AI, no API keys. Setup and the one secret it needs: docs/architecture.md, "Daily sync".
+name: sync_scryfall
+
+on:
+  schedule:
+    - cron: "17 10 * * *" # daily, 10:17 UTC; off the hour, when GitHub's scheduler is busiest
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Sync even if Scryfall's files have not changed since the last run"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read # reads the repo; writes nothing to GitHub
+
+concurrency:
+  group: sync_scryfall
+  cancel-in-progress: false # never cut a sync off mid-transaction; queue the next one
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20 # a normal run takes about a minute
+    env:
+      # The restricted mtg_app login (never the owner), via Supabase's Session pooler.
+      # GitHub masks it in logs; the script never prints it.
+      DATABASE_URL: ${{ secrets.SYNC_DATABASE_URL }}
+    steps:
+      - name: Check the database secret is set
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Repository secret SYNC_DATABASE_URL is not set (see docs/architecture.md, Daily sync)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --project backend --frozen
+
+      - name: Sync from Scryfall
+        env:
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: uv run --project backend python scripts/ingest_scryfall.py $FORCE
+
+      - name: Check the synced data
+        working-directory: backend
+        env:
+          LIVE_DB_REQUIRED: "1" # an unreachable database fails, never skips
+        run: uv run pytest -q --live tests/test_live_data.py

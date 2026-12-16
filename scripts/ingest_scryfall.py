@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -43,6 +44,7 @@ from app.ingest import repository as repo  # noqa: E402
 from app.ingest.scryfall_mapping import (  # noqa: E402
     CardRow,
     PrintingRow,
+    game_printing_oracle_id,
     map_card,
     map_printing,
     printing_price,
@@ -69,7 +71,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--skip-prices",
         action="store_true",
-        help="skip the default_cards pass: cheapest prices and printings (~80 MB download)",
+        help="write no prices or printings (default_cards is still read: it decides which cards"
+        " are real)",
+    )
+    p.add_argument(
+        "--allow-mass-removal",
+        action="store_true",
+        help="allow one run to remove more than 100 cards (only after checking it is real)",
     )
     p.add_argument("-v", "--verbose", action="store_true")
     return p.parse_args(argv)
@@ -133,10 +141,10 @@ def iter_cards(path: Path) -> Iterator[dict[str, Any]]:
                 yield json.loads(line)
 
 
-def iter_rows(path: Path) -> Iterator[CardRow]:
+def iter_rows(path: Path, game_card_ids: AbstractSet[str] = frozenset()) -> Iterator[CardRow]:
     seen: set[str] = set()
     for card in iter_cards(path):
-        row = map_card(card)
+        row = map_card(card, game_card_ids)
         if row is None or row.oracle_id in seen:
             continue
         seen.add(row.oracle_id)
@@ -146,7 +154,15 @@ def iter_rows(path: Path) -> Iterator[CardRow]:
 # ------------------------------------------------------------------ pipeline
 
 
-def ingest_file(conn: psycopg.Connection, path: Path, prune: bool = True) -> repo.UpsertStats:
+def ingest_file(
+    conn: psycopg.Connection,
+    path: Path,
+    prune: bool = True,
+    game_card_ids: AbstractSet[str] = frozenset(),
+    max_removed: int | None = repo.MAX_CARDS_REMOVED_PER_RUN,
+) -> repo.UpsertStats:
+    """Upsert an oracle_cards file. `game_card_ids` (from `scan_printings`) keeps real cards
+    whose representative printing is a memorabilia one; see `should_skip`."""
     existing = repo.load_existing_hashes(conn)
     total = repo.UpsertStats()
     batch: list[CardRow] = []
@@ -160,7 +176,7 @@ def ingest_file(conn: psycopg.Connection, path: Path, prune: bool = True) -> rep
         total.unchanged += s.unchanged
         batch.clear()
 
-    for row in iter_rows(path):
+    for row in iter_rows(path, game_card_ids):
         batch.append(row)
         seen_ids.add(row.oracle_id)
         if len(batch) >= UPSERT_BATCH:
@@ -168,7 +184,7 @@ def ingest_file(conn: psycopg.Connection, path: Path, prune: bool = True) -> rep
             log.info("upserted %d cards", len(seen_ids))
     flush()
     if prune:
-        total.removed = repo.prune_missing(conn, seen_ids)
+        total.removed = repo.prune_missing(conn, seen_ids, max_removed=max_removed)
     log.info(
         "cards: %d seen, %d new, %d text changed, %d other changed, %d unchanged, %d removed",
         len(seen_ids),
@@ -186,8 +202,14 @@ class PrintingsResult(NamedTuple):
     printings: repo.PrintingStats
 
 
-def scan_printings(path: Path) -> tuple[dict[str, Decimal], list[PrintingRow]]:
-    """One pass over default_cards: cheapest USD price per oracle_id, and the printing rows.
+class PrintingsScan(NamedTuple):
+    prices: dict[str, Decimal]  # cheapest USD price per oracle_id
+    rows: list[PrintingRow]
+    game_card_ids: frozenset[str]  # oracle_ids with at least one real game printing
+
+
+def scan_printings(path: Path) -> PrintingsScan:
+    """One pass over default_cards: cheapest prices, printing rows, and which cards are real.
 
     A repeated scryfall_id or set code and collector number would break the upsert; neither
     occurs in the real file, so a repeat is logged and the later copy dropped.
@@ -195,7 +217,10 @@ def scan_printings(path: Path) -> tuple[dict[str, Decimal], list[PrintingRow]]:
     best: dict[str, Decimal] = {}
     rows: dict[str, PrintingRow] = {}
     codes: set[tuple[str, str]] = set()
+    game: set[str] = set()
     for card in iter_cards(path):
+        if (oracle_id := game_printing_oracle_id(card)) is not None:
+            game.add(oracle_id)
         hit = printing_price(card)
         if hit is not None:
             oracle_id, price = hit
@@ -210,11 +235,16 @@ def scan_printings(path: Path) -> tuple[dict[str, Decimal], list[PrintingRow]]:
             continue
         rows[row.scryfall_id] = row
         codes.add(code)
-    return best, list(rows.values())
+    return PrintingsScan(best, list(rows.values()), frozenset(game))
 
 
 def ingest_printings(conn: psycopg.Connection, path: Path) -> PrintingsResult:
-    prices, rows = scan_printings(path)
+    """Scan a default_cards file and write its prices and printings (tests use this)."""
+    return apply_printings(conn, scan_printings(path))
+
+
+def apply_printings(conn: psycopg.Connection, scan: PrintingsScan) -> PrintingsResult:
+    prices, rows = scan.prices, scan.rows
     changed = repo.apply_cheapest_prices(conn, prices)
     log.info(
         "prices: cheapest printing found for %d cards, %d prices changed", len(prices), changed
@@ -260,21 +290,28 @@ def run(args: argparse.Namespace) -> int:
                 t0 = time.monotonic()
                 size = download(client, pick_download_uri(entry), dest)
                 log.info("downloaded %.1f MB in %.1fs", size / 1e6, time.monotonic() - t0)
-                stats = ingest_file(conn, dest)
-                dest.unlink()  # done with it; finally also removes the dir
 
+                # Every printing, read before the cards: it decides which cards are real
+                # (see should_skip), and carries prices and printings.
+                prices_entry = fetch_bulk_entry(client, PRICES_BULK_TYPE)
+                prices_dest = tmp_dir / "default_cards.bulk"
+                t0 = time.monotonic()
+                size = download(client, pick_download_uri(prices_entry), prices_dest)
+                log.info(
+                    "downloaded printings file %.1f MB in %.1fs", size / 1e6, time.monotonic() - t0
+                )
+                scan = scan_printings(prices_dest)
+                prices_dest.unlink()
+
+                stats = ingest_file(
+                    conn,
+                    dest,
+                    game_card_ids=scan.game_card_ids,
+                    max_removed=None if args.allow_mass_removal else repo.MAX_CARDS_REMOVED_PER_RUN,
+                )
+                dest.unlink()  # done with it; finally also removes the dir
                 if not args.skip_prices:
-                    prices_entry = fetch_bulk_entry(client, PRICES_BULK_TYPE)
-                    prices_dest = tmp_dir / "default_cards.bulk"
-                    t0 = time.monotonic()
-                    size = download(client, pick_download_uri(prices_entry), prices_dest)
-                    log.info(
-                        "downloaded prices file %.1f MB in %.1fs",
-                        size / 1e6,
-                        time.monotonic() - t0,
-                    )
-                    printings = ingest_printings(conn, prices_dest).printings
-                    prices_dest.unlink()
+                    printings = apply_printings(conn, scan).printings
 
             repo.finish_run(
                 conn,

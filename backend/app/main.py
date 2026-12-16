@@ -6,17 +6,23 @@ Run from the repo root:
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
+from psycopg_pool import PoolTimeout
 
 from app.api import account, cards, deck, inventory, printings
-from app.db import close_pool, open_pool
+from app.db import close_pool, get_pool, open_pool
 from app.services.llm.client import ClaudeFailure
+
+log = logging.getLogger(__name__)
+HEALTH_DB_TIMEOUT_SECONDS = 2.0
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -62,5 +68,15 @@ def dev_card_browser() -> FileResponse:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health() -> JSONResponse:
+    """For the host's uptime checks: 200 only if the database answers, else 503.
+
+    No rate limit (hosts poll it often) and no detail in the body beyond up or down.
+    """
+    try:
+        with get_pool().connection(timeout=HEALTH_DB_TIMEOUT_SECONDS) as conn:
+            conn.execute("SELECT 1")
+    except (psycopg.Error, PoolTimeout, RuntimeError):
+        log.warning("health check: database unreachable")
+        return JSONResponse({"status": "unavailable", "database": "down"}, status_code=503)
+    return JSONResponse({"status": "ok", "database": "up"})
