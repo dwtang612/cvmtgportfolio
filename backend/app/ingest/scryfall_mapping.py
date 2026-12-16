@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -65,13 +66,29 @@ class CardRow:
         return rules_text(self.name, self.mana_cost, self.type_line, self.oracle_text)
 
 
-def should_skip(card: dict[str, Any]) -> bool:
-    if card.get("layout") in SKIPPED_LAYOUTS or card.get("set_type") in SKIPPED_SET_TYPES:
+def should_skip(card: dict[str, Any], game_card_ids: AbstractSet[str] = frozenset()) -> bool:
+    """True for objects that are not deck cards.
+
+    `game_card_ids`: oracle_ids with at least one real game printing, from default_cards.
+    An oracle_cards object's `set_type` describes only the one printing Scryfall picked to
+    represent the card, and Scryfall changes that pick: on 2026-12-15 it moved Tundra, Choke,
+    Squirrel Farm and 241 other real cards to memorabilia reprints, and skipping on set_type
+    alone deleted them. So a memorabilia/token/minigame representative is skipped only when
+    the card has no game printing anywhere (Theros Hero cards, Dungeons, challenge decks).
+    """
+    if card.get("layout") in SKIPPED_LAYOUTS:
+        return True
+    if card.get("set_type") in SKIPPED_SET_TYPES and _oracle_id(card) not in game_card_ids:
         return True
     # Stragglers that are not deck cards: token Roles printed in normal sets ("Token
     # Enchantment ..."), and helper objects typed just "Card" (e.g. "Red Mana").
     type_line = card.get("type_line") or ""
     return type_line.startswith("Token") or type_line == "Card"
+
+
+def _oracle_id(card: dict[str, Any]) -> str | None:
+    faces = card.get("card_faces") or [{}]
+    return card.get("oracle_id") or faces[0].get("oracle_id")
 
 
 def rules_text(name: str, mana_cost: str | None, type_line: str, oracle_text: str | None) -> str:
@@ -84,9 +101,9 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def map_card(card: dict[str, Any]) -> CardRow | None:
+def map_card(card: dict[str, Any], game_card_ids: AbstractSet[str] = frozenset()) -> CardRow | None:
     """Map one Scryfall card object; returns None for skipped or unusable objects."""
-    if should_skip(card):
+    if should_skip(card, game_card_ids):
         return None
 
     faces: list[dict[str, Any]] = card.get("card_faces") or []
@@ -188,9 +205,9 @@ def is_paper_game_printing(card: dict[str, Any]) -> bool:
     )
 
 
-def _printing_oracle_id(card: dict[str, Any]) -> str | None:
-    faces = card.get("card_faces") or [{}]
-    return card.get("oracle_id") or faces[0].get("oracle_id")
+def game_printing_oracle_id(card: dict[str, Any]) -> str | None:
+    """The oracle_id of a default_cards printing that is a real paper game printing, else None."""
+    return _oracle_id(card) if is_paper_game_printing(card) else None
 
 
 def printing_price(card: dict[str, Any]) -> tuple[str, Decimal] | None:
@@ -202,7 +219,7 @@ def printing_price(card: dict[str, Any]) -> tuple[str, Decimal] | None:
     """
     if not is_paper_game_printing(card):
         return None
-    oracle_id = _printing_oracle_id(card)
+    oracle_id = _oracle_id(card)
     prices = card.get("prices") or {}
     values = [v for v in (_to_decimal(prices.get(k)) for k in PRICE_KEYS) if v is not None]
     if not oracle_id or not values:
@@ -212,7 +229,7 @@ def printing_price(card: dict[str, Any]) -> tuple[str, Decimal] | None:
 
 def map_printing(card: dict[str, Any]) -> PrintingRow | None:
     """The `printings` row for a paper printing, or None (skipped, or missing an identifier)."""
-    oracle_id = _printing_oracle_id(card)
+    oracle_id = _oracle_id(card)
     required = (card.get("id"), oracle_id, card.get("set"), card.get("collector_number"))
     if not is_paper_game_printing(card) or not all(required):
         return None

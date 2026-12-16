@@ -113,11 +113,21 @@ class PruneRefused(RuntimeError):
     """The new file looks truncated; refusing to mass-delete cards."""
 
 
-def prune_missing(conn: psycopg.Connection, seen_ids: set[str], min_ratio: float = 0.9) -> int:
+MAX_CARDS_REMOVED_PER_RUN = 100  # a normal day removes none or a handful
+
+
+def prune_missing(
+    conn: psycopg.Connection,
+    seen_ids: set[str],
+    min_ratio: float = 0.9,
+    max_removed: int | None = MAX_CARDS_REMOVED_PER_RUN,
+) -> int:
     """Delete cards absent from a complete bulk file, except cards someone owns a copy of.
 
-    Guarded: if the file holds fewer than `min_ratio` of the cards we already have, something is
-    wrong upstream (partial download, format change) and we refuse rather than wipe the table.
+    Two guards, both raising PruneRefused: the file must hold `min_ratio` of current rows
+    (a truncated download), and at most `max_removed` cards may go in one run (a mapping
+    bug or an upstream change: on 2026-12-15 a skip rule silently dropped 244 real cards,
+    under the ratio guard). `max_removed=None` (--allow-mass-removal) lifts the second.
     """
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM cards")
@@ -127,6 +137,19 @@ def prune_missing(conn: psycopg.Connection, seen_ids: set[str], min_ratio: float
             f"bulk file has {len(seen_ids)} cards but DB has {existing}; refusing to prune"
         )
     with conn.transaction(), conn.cursor() as cur:
+        if max_removed is not None:
+            cur.execute(
+                "SELECT count(*), array_agg(name ORDER BY name) FILTER (WHERE true)"
+                " FROM cards WHERE oracle_id <> ALL(%s::uuid[])",
+                (list(seen_ids),),
+            )
+            count, names = cur.fetchone()
+            if count > max_removed:
+                raise PruneRefused(
+                    f"sync would remove {count} cards (limit {max_removed}), e.g. "
+                    f"{', '.join((names or [])[:5])}; check the skip rules, then rerun with "
+                    "--allow-mass-removal if it is real"
+                )
         cur.execute(
             """
             DELETE FROM cards c WHERE c.oracle_id <> ALL(%s::uuid[])

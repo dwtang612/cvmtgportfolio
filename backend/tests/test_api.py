@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db
+from app import db, main
 from app.ingest.repository import upsert_cards
 from app.ingest.scryfall_mapping import map_card
 from app.main import app
@@ -37,8 +38,22 @@ def names(resp) -> list[str]:
     return [c["name"] for c in resp.json()["cards"]]
 
 
-def test_health(client):
-    assert client.get("/health").json() == {"status": "ok"}
+def test_health_checks_the_database(client):
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok", "database": "up"}
+
+
+def test_health_is_503_when_the_database_is_down(client, monkeypatch):
+    class DownPool:
+        def connection(self, timeout=None):
+            raise psycopg.OperationalError("connection refused to secret-host:5432")
+
+    monkeypatch.setattr(main, "get_pool", lambda: DownPool())
+    resp = client.get("/health")
+    assert resp.status_code == 503
+    assert resp.json() == {"status": "unavailable", "database": "down"}
+    assert "secret-host" not in resp.text  # never the connection details
 
 
 def test_dev_card_browser_page(client):
