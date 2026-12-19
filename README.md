@@ -88,7 +88,7 @@ flowchart LR
 | 4 | Accounts and inventory tracking (free, no AI key): hosted sign-in, per-printing counts, CSV/Excel import | Built except CSV/Excel import |
 | 5 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel, collection dashboard | Planned |
 | 6 | GitHub Actions daily sync into the hosted database | Done |
-| Deploy | The API on Google Cloud Run: Docker, Terraform, keyless GitHub Actions deploys | Built, not yet live |
+| Deploy | The API on Google Cloud Run: Docker, Terraform, keyless GitHub Actions deploys | Live |
 | 7 | Hosted MCP server: connect our card search and validator to your own Claude app with one URL (no download, no API key) | Planned |
 
 ## Tech stack
