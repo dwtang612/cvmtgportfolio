@@ -77,3 +77,12 @@ next-env.d.ts
 *.swp
 *.log
 
+# ---------------------------------------------------------------
+# Terraform (infra/): local provider cache, state and filled-in variables
+# ---------------------------------------------------------------
+infra/.terraform/
+*.tfstate
+*.tfstate.*
+infra/terraform.tfvars
+# google-github-actions/auth writes these; never commit them
+gha-creds-*.json
