@@ -88,6 +88,7 @@ flowchart LR
 | 4 | Accounts and inventory tracking (free, no AI key): hosted sign-in, per-printing counts, CSV/Excel import | Built except CSV/Excel import |
 | 5 | Web UI: decklist import, deck view, mana curve, accept/reject diff panel, collection dashboard | Planned |
 | 6 | GitHub Actions daily sync into the hosted database | Done |
+| Deploy | The API on Google Cloud Run: Docker, Terraform, keyless GitHub Actions deploys | Built, not yet live |
 | 7 | Hosted MCP server: connect our card search and validator to your own Claude app with one URL (no download, no API key) | Planned |
 
 ## Tech stack
@@ -99,6 +100,7 @@ flowchart LR
 | Sign-in | Supabase Auth (tokens verified on our server; we store no passwords) |
 | Audits, deckbuilding agent | Anthropic Claude on the user's own key (tool calling, structured JSON output) |
 | Frontend | Next.js + TypeScript + Tailwind (Phase 5) |
+| Hosting | Google Cloud Run, defined in Terraform; deployed from GitHub Actions with no stored keys (Workload Identity Federation) |
 | Tooling | uv, ruff, pytest, Docker Compose, GitHub Actions |
 
 ## Run it locally
@@ -139,7 +141,9 @@ db/schema.sql                  Postgres schema: cards, printings, collections, r
 scripts/ingest_scryfall.py     Daily sync: download, upsert, prices and printings, prune
 scripts/dev_server.sh          Start the local API (database first)
 scripts/supabase_psql.sh       psql on the hosted database (password asked each run)
-.github/workflows/             Daily sync job
+.github/workflows/             Daily sync job; test-and-deploy job
+Dockerfile                     The API image for Cloud Run
+infra/                         Terraform: Cloud Run, registry, secret, keyless deploys, budget
 backend/app/ingest/            Scryfall field mapping (pure) and SQL
 backend/app/core/              Decklist parser and deck validator (pure, no DB)
 backend/app/services/          search_cards, deck validation, collections, Claude (DB-backed)
