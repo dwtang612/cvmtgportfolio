@@ -1,0 +1,131 @@
+# Deploy the API to Google Cloud Run on every merge to main that changes it: test, build the
+# container, push it, roll it out, check /health. Logs in to Google with GitHub's short-lived
+# OIDC token (Workload Identity Federation): no key or password is stored anywhere.
+# Setup: docs/architecture.md, "Deployment".
+name: deploy_api
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/app/**"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/deploy_api.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy_api
+  cancel-in-progress: false # never abandon a rollout halfway; queue the next one
+
+env:
+  SERVICE: mtg-api
+  REGION: ${{ vars.GCP_REGION }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: mtg
+          POSTGRES_PASSWORD: mtg
+          POSTGRES_DB: mtg_deckbuilder
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mtg -d mtg_deckbuilder"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      # A throwaway database in this job only; the tests build <db>_test next to it.
+      DATABASE_URL: postgresql://mtg:mtg@localhost:5432/mtg_deckbuilder
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --project backend --frozen
+
+      - name: Lint
+        working-directory: backend
+        run: |
+          uv run ruff check . ../scripts
+          uv run ruff format --check . ../scripts
+
+      - name: Test
+        working-directory: backend
+        # -rs lists skips; a database test that skips here means the service is broken.
+        run: uv run pytest -q -rs
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # lets the job ask GitHub for the OIDC token Google checks
+    steps:
+      - name: Check the repository variables are set
+        env:
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          ACCOUNT: ${{ vars.GCP_DEPLOYER_ACCOUNT }}
+        run: |
+          if [ -z "$PROJECT" ] || [ -z "$REGION" ] || [ -z "$PROVIDER" ] || [ -z "$ACCOUNT" ]; then
+            echo "::error::Set the GCP_* repository variables (terraform output github_variables; see docs/architecture.md, Deployment)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db  # v3.0.1
+
+      - name: Build and push the image
+        id: image
+        env:
+          REPO: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/mtg-images/api
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build --tag "$REPO:$GITHUB_SHA" .
+          docker push "$REPO:$GITHUB_SHA"
+          # Deploy by digest, so the running image can never change under the same name.
+          echo "ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO:$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+
+      - name: Roll out
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: gcloud run deploy "$SERVICE" --region "$REGION" --image "$IMAGE" --quiet
+
+      - name: Check the new revision is healthy
+        run: |
+          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')
+          for attempt in 1 2 3 4 5 6; do
+            if curl --fail --silent --show-error --max-time 20 "$url/health"; then
+              echo
+              echo "Deployed: $url"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$url/health did not answer 200 (database unreachable, or the app failed to start)."
+          exit 1

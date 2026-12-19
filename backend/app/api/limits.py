@@ -60,10 +60,13 @@ def client_ip(request: Request) -> str:
     """The real client IP: the hosting proxy's trusted header if configured, else the peer.
 
     Never a header the client controls by default (X-Forwarded-For is trivially spoofed).
+    A list header such as X-Forwarded-For (Cloud Run) is read from the right: each proxy
+    appends the address it saw, so the last entry is the one our proxy added and anything
+    before it came from the client. A single-value header (fly-client-ip) reads the same.
     """
     header = get_settings().trusted_client_ip_header
     if header and (value := request.headers.get(header)):
-        return value.split(",")[0].strip()
+        return value.split(",")[-1].strip() or "unknown"
     return request.client.host if request.client else "unknown"
 
 

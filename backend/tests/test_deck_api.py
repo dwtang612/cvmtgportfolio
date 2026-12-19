@@ -298,6 +298,24 @@ def test_client_ip_comes_only_from_the_trusted_header(client, fake, monkeypatch)
         assert resp.status_code == expected
 
 
+def test_forwarded_for_is_read_from_the_right(client, fake, monkeypatch):
+    # Cloud Run appends the real client IP to X-Forwarded-For; earlier entries are whatever
+    # the client sent, so changing them must not buy a fresh budget.
+    monkeypatch.setenv("AI_RATE_LIMIT_PER_MINUTE", "1")
+    monkeypatch.setenv("TRUSTED_CLIENT_IP_HEADER", "X-Forwarded-For")
+    for forwarded, expected in [
+        ("198.51.100.7", 200),
+        ("203.0.113.1, 198.51.100.7", 429),  # spoofed prefix, same real client
+        ("203.0.113.2, 198.51.100.8", 200),  # a different real client
+    ]:
+        resp = client.post(
+            "/deck/analyze",
+            json={"decklist": DECK, "format": "vintage"},
+            headers={"X-Provider-Key": SENTINEL_KEY, "X-Forwarded-For": forwarded},
+        )
+        assert resp.status_code == expected
+
+
 def test_https_required_when_configured(client, fake, monkeypatch):
     monkeypatch.setenv("REQUIRE_HTTPS", "true")
     resp = analyze(client)
