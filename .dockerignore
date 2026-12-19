@@ -1,0 +1,6 @@
+# Send the build only what the image needs: backend/pyproject.toml, uv.lock and app/.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/app/
+backend/app/**/__pycache__

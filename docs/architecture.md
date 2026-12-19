@@ -82,6 +82,15 @@ that retired design; nothing in it reflects the current system.
     major-version tag)
   - [ ] Watch for a week: the scheduled runs stay green, and the daily writes keep the free
     Supabase project from pausing
+- [ ] Deployment: the API on Google Cloud Run (decided 2026-12-18); see "Deployment" below
+  - [x] `Dockerfile`, Terraform in `infra/`, and `.github/workflows/deploy_api.yml` (test,
+    build, push, roll out, health check). The image ran locally against the local database
+    (health, search, HTTPS rule, non-root); `terraform validate` clean; the workflow's test
+    job passed on a fresh Postgres 17 (386 tests). Client IP now read from the right of
+    X-Forwarded-For. 2026-12-18. Awaiting review
+  - [ ] One-time Google Cloud setup (Dennis; needs sign-in and billing) and the first deploy
+  - [ ] Checked on the live service: `/health` up, plain HTTP redirected, and a spoofed
+    X-Forwarded-For prefix buys no fresh rate-limit budget
 - [ ] Phase 7: hosted MCP server at `/mcp`, so players connect our card data and validator to
   their own Claude app with one URL; see "Hosted MCP server" below. Public tools need only a
   deployed backend; the collection tools need Phase 4
@@ -99,6 +108,11 @@ that retired design; nothing in it reflects the current system.
 - **We pay for no AI.** There is no key of ours anywhere: Gemini embeddings were removed and
   card search is Postgres full-text search. Our only running costs are hosting and the DB.
   Backend CORS allows the Pages origin.
+- **Backend on Google Cloud Run (decided 2026-12-18).** Over Fly.io (about $3 a month,
+  always on) and AWS Lambda (needs an adapter and a shared store for the in-memory limits):
+  Cloud Run runs the same container unchanged, allows requests up to 60 minutes, and bills
+  only while requests run, so a hobby load fits the free allowance. Cost: a few seconds'
+  wake-up after idle. Defined in Terraform, deployed by GitHub Actions without stored keys.
 - **Saved decks live in browser `localStorage`** as versioned JSON (`{"version": 1, ...}`)
   keyed by `oracle_id`, never by card name, so the account system can import them. (Decks
   name cards, not copies: `oracle_id`. Inventory counts copies: `scryfall_id`, Phase 4.)
@@ -137,8 +151,9 @@ like passwords.
   `ANTHROPIC_BASE_URL` in our environment is never used; the API host is pinned).*
 - [ ] **HTTPS only**: the deployed API rejects plain HTTP; no endpoint accepts a key otherwise.
   *Code done: `REQUIRE_HTTPS=true` makes AI routes refuse plain HTTP before reading the key
-  (`test_https_required_when_configured`). Left: set it in production and run uvicorn with
-  `--proxy-headers` behind the host's TLS proxy.*
+  (`test_https_required_when_configured`). Config done: Terraform sets `REQUIRE_HTTPS=true`,
+  the image runs uvicorn with `--proxy-headers`, and Cloud Run redirects plain HTTP to HTTPS
+  before it reaches us. Left: confirm on the live service.*
 - [x] **Clear failures**: a rejected or out-of-credit key returns a plain message naming the
   provider ("your Anthropic key was rejected"), never echoing the key or the provider's raw
   error body. *Proof: `test_claude_failures_are_plain_and_safe` (401, 403, credit, 429 with
@@ -170,7 +185,8 @@ like passwords.
   use a shared store (e.g. Redis) before scaling out. Behind a proxy, read the client IP from
   the host's trusted forwarding header, never a client-supplied one. *Proof: `api/limits.py`
   (AI 10/min, free 120/min per IP, env-configurable; `TRUSTED_CLIENT_IP_HEADER` names the
-  proxy's header, X-Forwarded-For is never trusted by default); `test_limits.py` and the
+  proxy's header, X-Forwarded-For is never trusted by default, and a list header is read
+  from the right, the entry our proxy appended); `test_limits.py` and the
   rate-limit tests in `test_deck_api.py`. Any new public route must add a limit dependency.*
 
 **Account data (Phase 4).**
@@ -615,7 +631,77 @@ references `printings` with `ON DELETE RESTRICT`.
 4. Actions tab, `sync_scryfall`, "Run workflow" with force on. The first run loads all 35,000
    cards and 101,000 printings; the live checks then confirm the hosted copy.
 
-### Hosted MCP server (Phase 7)
+### Deployment (Google Cloud Run)
+
+The API runs as one container on Cloud Run in `us-east4` (Virginia, next to Supabase's
+`us-east-1`), at `https://mtg-api-<hash>.<region>.run.app` until a custom domain is added.
+
+- **Container** (`Dockerfile`, `.dockerignore`): Python 3.13 slim, dependencies from
+  `uv.lock` only, no uv or build tools in the final image, runs as a non-root user. Base
+  images are pinned by digest. uvicorn runs with `--proxy-headers`, so the HTTPS rule sees
+  the original scheme; Cloud Run takes traffic only from Google's front end, which ends TLS.
+- **Settings**: `REQUIRE_HTTPS=true`; `TRUSTED_CLIENT_IP_HEADER=x-forwarded-for` (Google
+  appends the client's address last; `limits.client_ip` reads the last entry, so whatever a
+  client puts earlier in the header is ignored); `SUPABASE_URL`; `DATABASE_URL` from Secret
+  Manager (the restricted `mtg_app` login through the Session pooler).
+- **Scaling**: 0 to 1 instances. Zero when idle (free; the first request after a quiet
+  spell waits a few seconds). At most one, because the rate limiter and audit cache live in
+  memory; raise it only after moving them to a shared store. 1 CPU, 512 MiB, billed only
+  while handling requests, 40 concurrent requests, 20-minute request timeout (the upgrade
+  agent's worst case is 8 Claude calls of up to 2 minutes, plus an audit).
+- **Infrastructure as code** (`infra/`, Terraform, Google provider 7.x, state in a Cloud
+  Storage bucket): the service, the image registry (keeps the 5 newest images, inside the
+  0.5 GB free storage), the secret (empty; its value is added by hand, so it is never in
+  Terraform state), two service accounts, keyless deploy access, and a $5 budget alert
+  (alerts at 50%, 90%, 100% and forecast 100%; Google has no hard cap). The deploy workflow
+  owns the running image; Terraform ignores it, so an apply never rolls the service back.
+- **Least privilege.** The runtime account can read its one secret, nothing else. The
+  deployer can push to the one registry, update the one service, and run it as the runtime
+  account; it cannot read the secret or change permissions.
+- **Keyless deploys** (`.github/workflows/deploy_api.yml`): on a push to `main` that
+  touches the API (or by hand), a test job (ruff, then pytest against a throwaway Postgres
+  17) gates a deploy job that logs in to Google with GitHub's short-lived OIDC token
+  (Workload Identity Federation), builds, pushes, deploys by image digest, and fails unless
+  `/health` answers 200. Google accepts the token only from this repository, matched by its
+  numeric ID, and only from `refs/heads/main`. No Google key exists anywhere. Actions are
+  pinned to commit SHAs, as in the sync job. Its four settings are repository *variables*,
+  not secrets: none grants anything by itself.
+- **Free allowance** (checked 2026-12-18 on Google's pricing pages; per billing account,
+  monthly): Cloud Run 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests;
+  Artifact Registry 0.5 GB; Secret Manager 6 secret versions and 10,000 reads.
+- Google requires hyphens, not underscores, in service, account, registry and pool names
+  (`mtg-api`, `mtg-deployer`); the secret is `mtg_database_url`.
+
+**One-time setup (Dennis; needs sign-in and billing, so not automated):**
+
+1. Install the tools: `brew install --cask gcloud-cli`, then
+   `brew tap hashicorp/tap && brew install hashicorp/tap/terraform`.
+2. In the Google Cloud console, create a project and link a billing account (the free
+   allowance still needs one). Then sign in on this machine:
+   `gcloud auth login`, `gcloud auth application-default login`, and
+   `gcloud config set project <project-id>`.
+3. Make the state bucket once, private and versioned:
+   ```bash
+   gcloud storage buckets create gs://<project-id>-tfstate --location=us-east4 --uniform-bucket-level-access --public-access-prevention
+   gcloud storage buckets update gs://<project-id>-tfstate --versioning
+   ```
+4. In `infra/`: copy `terraform.tfvars.example` to `terraform.tfvars` (git-ignored) and
+   fill it in, then create the secret first, because the service will not start without a
+   value in it:
+   ```bash
+   terraform init -backend-config="bucket=<project-id>-tfstate"
+   terraform apply -target=google_secret_manager_secret.database_url
+   ```
+5. Add the database URL (same form as the sync job's `SYNC_DATABASE_URL`). Typed at a
+   hidden prompt, so it lands in no file and no shell history:
+   ```bash
+   read -rs "url?Database URL: " && printf %s "$url" | gcloud secrets versions add mtg_database_url --data-file=- && unset url
+   ```
+6. `terraform apply` for the rest; it starts Google's placeholder image, so the service
+   exists before the first real deploy.
+7. Copy `terraform output github_variables` into the repository's Actions variables
+   (Settings, Secrets and variables, Actions, Variables; or `gh variable set`).
+8. Actions tab, `deploy_api`, "Run workflow" on `main`. It prints the URL when healthy.
 
 A remote MCP server (Streamable HTTP transport) mounted at `/mcp` on the same FastAPI app,
 built with the official `mcp` Python SDK in stateless mode. A player adds the URL as a custom
@@ -684,7 +770,9 @@ errors never echo input; a test drives every tool through an in-process MCP clie
 │   └── tests/               # pytest; fixtures are tiny curated JSON, never bulk dumps
 ├── scripts/ingest_scryfall.py
 ├── frontend/                # Next.js (TS + Tailwind)
-└── .github/workflows/sync_scryfall.yml
+├── Dockerfile               # the API image for Cloud Run
+├── infra/                   # Terraform: Cloud Run, registry, secret, keyless deploys, budget
+└── .github/workflows/       # sync_scryfall.yml (daily data), deploy_api.yml (test + deploy)
 ```
 
 ## Conventions
@@ -694,7 +782,9 @@ errors never echo input; a test drives every tool through an in-process MCP clie
   SQLAlchemy Core is acceptable elsewhere. Never f-string user input into SQL.
 - All config from environment (`.env` locally, GitHub Secrets in CI). Never hardcode keys.
 - Filenames use underscores (`ingest_scryfall.py`, `deck_viewer.tsx`), no hyphens or camelCase.
-  Exception: files whose names are fixed by a tool (`docker-compose.yml`, `package.json`).
+  Exception: files whose names are fixed by a tool (`docker-compose.yml`, `package.json`,
+  `Dockerfile`, Terraform's `main.tf`), and cloud resource names where Google allows only
+  hyphens (`mtg-api`).
 - No em dashes anywhere (code, comments, docs, commit messages).
 - LLM outputs are untrusted: parse with Pydantic, validate, and drop what fails.
 - Tests for anything deterministic (parser, validator, hashing, field mapping) before wiring LLMs.
@@ -736,7 +826,7 @@ Test suites (`backend/tests/`):
 | `test_limits.py` | rate-limit windows, buckets, memory sweep | nothing |
 | `test_suggestion_check.py` | every rule for suggested adds and cuts, budget, validator re-check loop | nothing |
 | `test_suggest_api.py` | `/deck/suggest` end to end: real searches with server filters, loop cap and forced final round, bad tool calls, audit reuse, failures, sentinel key | test DB |
-| `test_deck_api.py` | `/deck/validate`, `/deck/analyze` with Anthropic faked at HTTP: key rules, no fallback, sentinel never logged, every failure mapping, limits, HTTPS | test DB |
+| `test_deck_api.py` | `/deck/validate`, `/deck/analyze` with Anthropic faked at HTTP: key rules, no fallback, sentinel never logged, every failure mapping, limits (X-Forwarded-For read from the right), HTTPS | test DB |
 | `test_decklist_parser.py` | every decklist format, sections, errors | nothing |
 | `test_validator.py` | name resolution and every format rule, hand-built cards | nothing |
 | `test_ingest_db.py` | upsert, errata detection, pruning, price pass, printings sync (resync, prune guard, renumbering, cascade), owned printings kept, copies moved to reissued printings | test DB |

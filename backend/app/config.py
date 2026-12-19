@@ -32,8 +32,8 @@ class Settings:
     # free routes (search, validation, browsing) cost only DB time.
     ai_rate_limit_per_minute: int
     free_rate_limit_per_minute: int
-    # Header the hosting proxy sets to the real client IP (e.g. "fly-client-ip"). Unset means
-    # use the TCP peer address. Never trust a header the client could set itself.
+    # Header the hosting proxy sets to the real client IP ("x-forwarded-for" on Cloud Run,
+    # whose last entry is the one Google added). Unset means use the TCP peer address.
     trusted_client_ip_header: str | None
     # Reject AI requests that did not arrive over HTTPS (on in production; off for localhost).
     require_https: bool
