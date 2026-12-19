@@ -88,9 +88,17 @@ that retired design; nothing in it reflects the current system.
     (health, search, HTTPS rule, non-root); `terraform validate` clean; the workflow's test
     job passed on a fresh Postgres 17 (386 tests). Client IP now read from the right of
     X-Forwarded-For. 2026-12-18. Awaiting review
-  - [ ] One-time Google Cloud setup (by hand; needs sign-in and billing) and the first deploy
-  - [ ] Checked on the live service: `/health` up, plain HTTP redirected, and a spoofed
-    X-Forwarded-For prefix buys no fresh rate-limit budget
+  - [x] One-time Google Cloud setup and the first deploy, 2026-12-19: project
+    `mtg-deckbuilder-2612` (free trial billing), 22 resources from Terraform, the deploy
+    workflow passed tests, built, pushed, rolled out and saw `/health` answer 200 on its
+    first run, so the deployer's narrow permissions are enough
+  - [x] Checked on the live service, 2026-12-19: `/health` reports the database up (Supabase
+    through the `mtg_app` login), card search answers, plain HTTP is redirected (302), AI
+    routes without a key get the plain 401, and eleven AI requests each sent with a
+    different fake X-Forwarded-For prefix were limited at the tenth like one client: Google
+    does append the real address last
+  - [ ] Before the free trial ends (about 2027-03-19): move to a paid account, and add the
+    automatic billing kill switch first
 - [ ] Phase 7: hosted MCP server at `/mcp`, so players connect our card data and validator to
   their own Claude app with one URL; see "Hosted MCP server" below. Public tools need only a
   deployed backend; the collection tools need Phase 4
@@ -149,11 +157,11 @@ like passwords.
   (they choose a model, not whose key pays). *Proof: `test_no_server_key_fallback`, and
   `test_request_goes_to_anthropic_with_the_users_key_only` (an `ANTHROPIC_API_KEY` or
   `ANTHROPIC_BASE_URL` in our environment is never used; the API host is pinned).*
-- [ ] **HTTPS only**: the deployed API rejects plain HTTP; no endpoint accepts a key otherwise.
+- [x] **HTTPS only**: the deployed API rejects plain HTTP; no endpoint accepts a key otherwise.
   *Code done: `REQUIRE_HTTPS=true` makes AI routes refuse plain HTTP before reading the key
   (`test_https_required_when_configured`). Config done: Terraform sets `REQUIRE_HTTPS=true`,
   the image runs uvicorn with `--proxy-headers`, and Cloud Run redirects plain HTTP to HTTPS
-  before it reaches us. Left: confirm on the live service.*
+  before it reaches us. Confirmed on the live service 2026-12-19 (HTTP gets a 302 to HTTPS).*
 - [x] **Clear failures**: a rejected or out-of-credit key returns a plain message naming the
   provider ("your Anthropic key was rejected"), never echoing the key or the provider's raw
   error body. *Proof: `test_claude_failures_are_plain_and_safe` (401, 403, credit, 429 with
@@ -634,7 +642,7 @@ references `printings` with `ON DELETE RESTRICT`.
 ### Deployment (Google Cloud Run)
 
 The API runs as one container on Cloud Run in `us-east4` (Virginia, next to Supabase's
-`us-east-1`), at `https://mtg-api-<hash>.<region>.run.app` until a custom domain is added.
+`us-east-1`), at https://mtg-api-pqmvny52hq-uk.a.run.app until a custom domain is added.
 
 - **Container** (`Dockerfile`, `.dockerignore`): Python 3.13 slim, dependencies from
   `uv.lock` only, no uv or build tools in the final image, runs as a non-root user. Base
