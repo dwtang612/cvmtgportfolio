@@ -679,9 +679,12 @@ The API runs as one container on Cloud Run in `us-east4` (Virginia, next to Supa
 2. In the Google Cloud console, create a project and link a billing account (the free
    allowance still needs one). Then sign in on this machine:
    `gcloud auth login`, `gcloud auth application-default login`, and
-   `gcloud config set project <project-id>`.
-3. Make the state bucket once, private and versioned:
+   `gcloud config set project <project-id>`, and
+   `gcloud auth application-default set-quota-project <project-id>`.
+3. Turn on the two APIs Terraform needs before it can read the project, then make the
+   state bucket once, private and versioned:
    ```bash
+   gcloud services enable cloudresourcemanager.googleapis.com serviceusage.googleapis.com
    gcloud storage buckets create gs://<project-id>-tfstate --location=us-east4 --uniform-bucket-level-access --public-access-prevention
    gcloud storage buckets update gs://<project-id>-tfstate --versioning
    ```
