@@ -78,13 +78,10 @@ next-env.d.ts
 *.log
 
 # ---------------------------------------------------------------
-# Claude Code: share project skills only. Personal settings and
-# launch.json (machine-specific paths) stay local. The global gitignore
-# excludes .claude/, so the folder is re-included here.
+# Claude Code: nothing under .claude/ is committed (skills, settings,
+# launch.json). They stay on this machine only.
 # ---------------------------------------------------------------
-!.claude/
-.claude/*
-!.claude/skills/
+.claude/
 
 # ---------------------------------------------------------------
 # Terraform (infra/): local provider cache, state and filled-in variables
